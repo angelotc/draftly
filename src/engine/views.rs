@@ -16,7 +16,12 @@ use super::recommender::{BanEvaluation, BuildEvaluation, Evaluation};
 pub const TIERS: &[(&str, &str)] = &[("master_plus", "Master+")];
 pub const LOW_DATA: f64 = 0.25;
 pub const FLEX: f64 = 10.0;
-pub const SUPPORT_ITEMS: &[i32] = &[3865, 3866, 3867, 3869, 3870, 3871, 3876, 3877];
+const SUPPORT_QUEST_ITEMS: &[i32] = &[3865, 3866, 3867];
+const SUPPORT_UPGRADES: &[i32] = &[3869, 3870, 3871, 3876, 3877];
+
+fn is_support_item(id: i32) -> bool {
+    SUPPORT_QUEST_ITEMS.contains(&id) || SUPPORT_UPGRADES.contains(&id)
+}
 
 pub fn stage_message(stage: Stage) -> &'static str {
     match stage {
@@ -972,7 +977,7 @@ pub fn build_view(bev: &BuildEvaluation, champs: &Champions, assets: &Assets) ->
         if key == "item1"
             && !opts
                 .first()
-                .is_some_and(|o| o.ids().iter().any(|i| SUPPORT_ITEMS.contains(i)))
+                .is_some_and(|o| o.ids().into_iter().any(is_support_item))
         {
             title = "1st item";
         }
@@ -1061,8 +1066,8 @@ fn owned_item(iid: i32, items: &HashSet<i32>, assets: &Assets) -> bool {
     if items.contains(&iid) {
         return true;
     }
-    if SUPPORT_ITEMS.contains(&iid) {
-        return items.iter().any(|i| SUPPORT_ITEMS.contains(i));
+    if is_support_item(iid) {
+        return items.iter().copied().any(is_support_item);
     }
     if let Some(it) = assets.items.get(&iid)
         && it.tags.iter().any(|t| t == "Boots")
@@ -1084,7 +1089,7 @@ fn extra_items(items: &HashSet<i32>, core: &[i32], assets: &Assets) -> Vec<i32> 
     sorted
         .into_iter()
         .filter(|&iid| {
-            if core.contains(&iid) || SUPPORT_ITEMS.contains(&iid) {
+            if core.contains(&iid) || is_support_item(iid) {
                 return false;
             }
             let Some(it) = assets.items.get(&iid) else {
@@ -1157,6 +1162,14 @@ pub fn ingame_build_view(
                 .collect(),
         }
     };
+    let make_exact_opt = |o: &BuildOption| {
+        let mut row = make_opt(o);
+        for part in &mut row.parts {
+            part.owned = owned.contains(&part.id);
+        }
+        row.yours = row.parts.iter().all(|part| part.owned);
+        row
+    };
 
     let cores = b.sections.get("core").map(Vec::as_slice).unwrap_or(&[]);
     let core = cores.iter().max_by_key(|o| {
@@ -1171,6 +1184,22 @@ pub fn ingame_build_view(
     let nxt = path.iter().find(|p| !p.owned).cloned();
 
     let mut sections = Vec::new();
+    if let Some(opts) = b.sections.get("item1") {
+        let options: Vec<_> = opts
+            .iter()
+            .filter(|o| matches!(o.ids().as_slice(), [id] if SUPPORT_UPGRADES.contains(id)))
+            .map(make_exact_opt)
+            .collect();
+        if !options.is_empty() {
+            sections.push(BuildSectionView {
+                key: "item1".into(),
+                title: "Support upgrade".into(),
+                state: String::new(),
+                options,
+            });
+        }
+    }
+
     let boots = b.sections.get("boots").map(Vec::as_slice).unwrap_or(&[]);
     if !boots.is_empty() && !boots.iter().any(|o| o.ids().iter().all(|i| owned.contains(i))) {
         let mut shown: Vec<&BuildOption> = boots.iter().take(3).collect();
@@ -1181,17 +1210,7 @@ pub fn ingame_build_view(
         {
             shown.push(extra_boot);
         }
-        let rows = shown
-            .into_iter()
-            .map(|o| {
-                let mut row = make_opt(o);
-                for p in &mut row.parts {
-                    p.owned = owned.contains(&p.id);
-                }
-                row.yours = row.parts.iter().all(|p| p.owned);
-                row
-            })
-            .collect();
+        let rows = shown.into_iter().map(make_exact_opt).collect();
         sections.push(BuildSectionView {
             key: "boots".into(),
             title: "Boots".into(),
@@ -1895,5 +1914,71 @@ mod tests {
         let t = 1_772_667_000.0;
         assert_eq!(date_label(t, 0), "Mar 4");
         assert_eq!(date_label(t, 3600), "Mar 5");
+    }
+
+    #[test]
+    fn ingame_support_upgrades_show_matchup_deltas_and_exact_ownership() {
+        let raw = |lane, rows: &[[i32; 4]]| {
+            serde_json::json!({
+                "header": {"cid": 57, "lane": lane, "n": 1000, "wr": 50.0},
+                "item1": rows,
+            })
+        };
+        let mut build = builds::parse_build(&raw(
+            "support",
+            &[
+                [3865, 50, 60, 600],
+                [3876, 50, 20, 200],
+                [3871, 50, 15, 150],
+                [3190, 50, 5, 50],
+            ],
+        ))
+        .unwrap();
+        let matchup = builds::parse_build(&raw(
+            "support",
+            &[[3876, 54, 60, 300], [3871, 46, 40, 200]],
+        ))
+        .unwrap();
+        builds::add_matchup(&mut build, &matchup, 89, "support", 1.0, 300.0, 20);
+        let mut bev = BuildEvaluation {
+            champion_id: 57,
+            role: "support".into(),
+            build: Some(build),
+            opponents: HashMap::new(),
+            damage: HashMap::new(),
+            threat: HashMap::new(),
+        };
+        let mut live = LiveGame {
+            champion: "Maokai".into(),
+            role: "support".into(),
+            level: 6,
+            gold: 100.0,
+            items: vec![3866],
+            game_time: 600.0,
+            allies: HashMap::new(),
+            enemies: HashMap::new(),
+            players: Vec::new(),
+        };
+        let view = |live: &LiveGame, bev: &BuildEvaluation| {
+            ingame_build_view(live, Some(bev), &Champions::default(), &Assets::default())
+        };
+        let before_upgrade = view(&live, &bev);
+        let options = &before_upgrade.sections[0].options;
+        assert_eq!(before_upgrade.sections[0].title, "Support upgrade");
+        assert_eq!(options.iter().map(|o| o.parts[0].id).collect::<Vec<_>>(), [3876, 3871]);
+        assert!(options.iter().all(|o| o.has_vs && !o.yours && !o.parts[0].owned));
+        assert_eq!(options[0].matchup, 2.0);
+        assert_eq!(options[0].vs[0].champ.id, 89);
+        assert_eq!(options[1].matchup, -1.6);
+
+        live.items = vec![3871];
+        let after_upgrade = view(&live, &bev);
+        let options = &after_upgrade.sections[0].options;
+        assert!(!options[0].yours && !options[0].parts[0].owned);
+        assert!(options[1].yours && options[1].parts[0].owned);
+
+        bev.build = builds::parse_build(&raw("top", &[[3190, 50, 100, 1000]]));
+        live.items.clear();
+        assert!(view(&live, &bev).sections.is_empty());
     }
 }
