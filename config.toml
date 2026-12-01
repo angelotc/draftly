@@ -1,7 +1,7 @@
 # League champ-select pick recommender config
 
 # Picks are scored for the role you're assigned in champ select. Candidates are every champion on
-# lolalytics' tier list for that role with at least `min_pick_rate` % pick rate (Master+, 14 days),
+# Lolalytics' tier list for the selected rank and role with at least `min_pick_rate` % pick rate,
 # narrowed to the champions you own.
 min_pick_rate = 1.0
 tier = "master_plus"

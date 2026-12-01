@@ -135,12 +135,25 @@ pub fn render_client(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(strong("DRAFTLY").size(12.5).color(ACCENT));
+                let mut tier = s.header.tier_id.as_str();
+                egui::ComboBox::from_id_salt("recommendation_rank")
+                    .selected_text(s.header.tier.as_str())
+                    .width(100.0)
+                    .show_ui(ui, |ui| {
+                        for &(id, label) in TIERS {
+                            ui.selectable_value(&mut tier, id, label);
+                        }
+                    })
+                    .response
+                    .on_hover_text("Rank bracket for recommendations");
+                if tier != s.header.tier_id.as_str() {
+                    let ctl = Arc::clone(ctl);
+                    let tier = tier.to_owned();
+                    tokio::spawn(async move { ctl.set_tier(&tier).await });
+                }
                 let mut parts = Vec::new();
                 if !s.header.role.is_empty() && !(s.explore && s.picks.is_none()) {
                     parts.push(cap_first(&s.header.role));
-                }
-                if !s.header.tier.is_empty() {
-                    parts.push(s.header.tier.clone());
                 }
                 parts.push(format!("last {} days", s.header.days));
                 ui.label(RichText::new(parts.join(" · ")).size(11.5).color(MUTED));
@@ -227,19 +240,6 @@ pub fn render_client(
                     } else {
                         st.copied_until = None;
                         st.last_auto_copied_url = None;
-                    }
-
-                    if TIERS.len() > 1 {
-                        for &(tid, label) in TIERS {
-                            let on = s.header.tier_id == tid;
-                            if ui.selectable_label(on, label).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
-                                let ctl_c = Arc::clone(ctl);
-                                let t = tid.to_string();
-                                tokio::spawn(async move {
-                                    ctl_c.set_tier(&t).await;
-                                });
-                            }
-                        }
                     }
                 });
             });

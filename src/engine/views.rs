@@ -13,7 +13,23 @@ use crate::data::store::StoredReview;
 
 use super::recommender::{BanEvaluation, BuildEvaluation, Evaluation};
 
-pub const TIERS: &[(&str, &str)] = &[("master_plus", "Master+")];
+pub const TIERS: &[(&str, &str)] = &[
+    ("master_plus", "Master+"),
+    ("challenger", "Challenger"),
+    ("grandmaster", "Grandmaster"),
+    ("master", "Master"),
+    ("diamond_plus", "Diamond+"),
+    ("diamond", "Diamond"),
+    ("emerald_plus", "Emerald+"),
+    ("emerald", "Emerald"),
+    ("platinum_plus", "Platinum+"),
+    ("platinum", "Platinum"),
+    ("gold", "Gold"),
+    ("silver", "Silver"),
+    ("bronze", "Bronze"),
+    ("iron", "Iron"),
+    ("all", "All ranks"),
+];
 pub const LOW_DATA: f64 = 0.25;
 pub const FLEX: f64 = 10.0;
 const SUPPORT_QUEST_ITEMS: &[i32] = &[3865, 3866, 3867];
