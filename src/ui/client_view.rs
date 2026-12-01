@@ -8,6 +8,7 @@ use crate::engine::controller::Controller;
 use crate::engine::views::{AllySlotView, ClientScreen, EnemySlotView, OddsView, PicksView, TIERS};
 
 use crate::images::ImageCache;
+use crate::updater::Updater;
 use crate::ui::bans_view::render_bans;
 use crate::ui::build_view::{BuildUiState, render_build};
 use crate::ui::explore_view::{ExploreUiState, render_explore};
@@ -125,6 +126,7 @@ pub fn render_client(
     ctl: &Arc<Controller>,
     imgs: &mut ImageCache,
     open_settings: &mut bool,
+    updater: &Updater,
 ) {
     // 1. Title bar
     egui::Frame::new()
@@ -151,6 +153,14 @@ pub fn render_client(
                         .clicked()
                     {
                         *open_settings = true;
+                    }
+                    if updater.is_ready()
+                        && ui
+                            .button(RichText::new("Restart to update").size(11.0).strong().color(ACCENT))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                    {
+                        updater.apply_and_restart();
                     }
                     ui.label(RichText::new("hide").size(10.5).color(DIM));
                     egui::Frame::new()

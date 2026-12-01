@@ -117,7 +117,7 @@ struct SharedUi {
     imgs: Mutex<ImageCache>,
     latest_game: Mutex<Option<GameScreen>>,
     settings_ui: Mutex<SettingsUiState>,
-    egui_ctx: Mutex<Option<egui::Context>>,
+    egui_ctx: Arc<Mutex<Option<egui::Context>>>,
     panel_hwnd: AtomicIsize,
     game_hwnd: AtomicIsize,
     panel_shown: AtomicBool,
@@ -360,6 +360,7 @@ impl eframe::App for CompanionApp {
                         &self.shared.ctl,
                         &mut imgs,
                         &mut open_settings,
+                        &self.shared.updater,
                     );
                 } else if let ScreenUpdate::Game(g) = &self.cached_screen {
                     ui.label("For the in-game overlay, set League’s Video → Window Mode to Borderless.");
@@ -900,9 +901,14 @@ fn main() {
 
     let tray_slot: Arc<Mutex<Option<TrayHandle>>> = Arc::new(Mutex::new(None));
     let tray_cb = Arc::clone(&tray_slot);
+    let egui_ctx: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
+    let update_ctx = Arc::clone(&egui_ctx);
     let updater = Updater::new(move |st| {
         if let Some(ref t) = *tray_cb.lock().unwrap() {
             t.set_update_state(st);
+        }
+        if let Some(ctx) = update_ctx.lock().unwrap().as_ref() {
+            ctx.request_repaint_of(ViewportId::ROOT);
         }
     });
     let ver = updater.current_version();
@@ -928,7 +934,7 @@ fn main() {
         imgs: Mutex::new(ImageCache::new()),
         latest_game: Mutex::new(None),
         settings_ui: Mutex::new(settings_ui),
-        egui_ctx: Mutex::new(None),
+        egui_ctx,
         panel_hwnd: AtomicIsize::new(0),
         game_hwnd: AtomicIsize::new(0),
         panel_shown: AtomicBool::new(always_show),
