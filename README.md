@@ -22,6 +22,19 @@ Recommendations use:
 
 ![Champ select with Details on: your best picks top to bottom, every matchup and synergy beside them](docs/views/details.png)
 
+## Testimonials
+
+<img src="docs/testimonials/theeos-discord.png" width="700" alt="Theeos on Discord praises Draftly's draft recommendations and built-in builds for everyday players">
+
+<img src="docs/testimonials/bai-hu-x.png" width="700" alt="Bai Hu on X says Draftly helped them find winning picks in champ select">
+
+<details>
+<summary>Ranked Solo/Duo match history</summary>
+
+<img src="docs/testimonials/ranked-match-history.png" width="602" alt="Ranked Solo/Duo match history showing ten wins across thirteen games">
+
+</details>
+
 ## Install
 
 - Run the **Windows installer** to install for your account without admin rights and get automatic updates.
