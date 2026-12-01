@@ -16,7 +16,7 @@ Draft recommendations and matchup-specific builds for League of Legends on Windo
 
 Recommendations use:
 
-- **Master+ Lolalytics data** for champion strength, matchups, synergies, and builds.
+- **Rank-filtered Lolalytics data** for champion strength, matchups, synergies, and builds. Choose the rank bracket in the header. The default is Master+.
 - **Your current draft** for picks and bans that fit your team and account for the opponents you know.
 - **Your champion masteries and recent match history** to factor your experience into pick rankings.
 
@@ -167,7 +167,7 @@ your games are weighted 0.5^(age / half_life), half_life = 90 days
 
 - **Δ** is the normalized Lolalytics delta. It measures how much better `c` does with or against
   another champion than their individual win rates predict.
-- **wr, games, avg_wr** use Master+ data for your role over the last 14 days.
+- **wr, games, avg_wr** use the selected rank bracket for your role over the last 14 days by default.
 
 | Lane weight | your lane | duo lane (bot/sup) | jungle | other |
 |---|---|---|---|---|

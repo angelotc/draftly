@@ -238,7 +238,7 @@ impl Lolalytics {
     }
 
     pub async fn tier_list(&self, lane: &str, tier: Option<&str>) -> HashMap<i32, TierRow> {
-        let t = tier.unwrap_or(LANE_RATE_TIER);
+        let t = tier.unwrap_or(&self.tier);
         let data = self.get_mega("list", &[("lane", lane), ("tier", t)]).await;
         let mut out = HashMap::new();
         if let Some(rows) = data.get("cid").and_then(|v| v.as_object()) {
@@ -321,7 +321,7 @@ impl Lolalytics {
             self.counters(slug, lane, LANES[3], None),
             self.counters(slug, lane, LANES[4], None),
             self.get_mega("build-team", &team_params),
-            self.tier_list(lane, Some(&self.tier)),
+            self.tier_list(lane, None),
         );
         let counter_results = [
             (LANES[0], c0),

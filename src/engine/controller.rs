@@ -571,7 +571,7 @@ impl Controller {
 
         let comfort = self.comfort_for(&role);
         let Ok(mut ev) = rec
-            .evaluate(&draft, pickable.as_ref(), Some(&enemy_lanes), &comfort)
+            .evaluate(&draft, pickable.as_ref(), Some(&enemy_lanes), &comfort, &tier)
             .await
         else {
             self.show_status("Error scoring draft", "error");
@@ -579,7 +579,7 @@ impl Controller {
         };
         if let Some(fr) = &frozen
             && let Ok(fr_ev) = rec
-                .evaluate(fr, pickable.as_ref(), Some(&enemy_lanes), &comfort)
+                .evaluate(fr, pickable.as_ref(), Some(&enemy_lanes), &comfort, &tier)
                 .await
         {
             ev.recs = fr_ev.recs;
@@ -589,7 +589,7 @@ impl Controller {
         let picks = picks_view(&ev, &rec.champs, &enemy_lanes, odds.as_ref(), cfg.picks_shown);
 
         let bans = if stage == Stage::Ban {
-            rec.bans(&draft, pickable.as_ref(), &comfort)
+            rec.bans(&draft, pickable.as_ref(), &comfort, &tier)
                 .await
                 .ok()
                 .map(|b| bans_view(&b, &rec.champs))
@@ -904,9 +904,11 @@ impl Controller {
         }
         tokio::spawn(async move {
             if let Some(rec) = self.get_rec() {
-                let bev = rec.build(key.0, &key.1, &enemies, &extra).await;
+                let bev = rec.build(key.0, &key.1, &key.2, &enemies, &extra).await;
                 let mut st = self.state.lock().unwrap();
-                st.build_cache = Some((key.clone(), bev));
+                if rec.tier() == key.2 {
+                    st.build_cache = Some((key.clone(), bev));
+                }
                 st.build_pending.remove(&key);
             } else {
                 self.state.lock().unwrap().build_pending.remove(&key);
@@ -1465,6 +1467,7 @@ impl Controller {
         {
             rec.set_tier(tier);
             save_ui_settings(|s| s.tier = Some(tier.to_string()));
+            self.state.lock().unwrap().preload_msg.clear();
         }
         self.render(Arc::clone(self)).await;
     }

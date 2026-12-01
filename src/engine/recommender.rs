@@ -232,8 +232,9 @@ impl Recommender {
         pickable: Option<&HashSet<i32>>,
         enemy_lanes: Option<&HashMap<i32, String>>,
         comfort: &HashMap<i32, Comfort>,
+        tier: &str,
     ) -> Result<Evaluation, String> {
-        self.evaluate_inner(draft, pickable, enemy_lanes, comfort, None, false).await
+        self.evaluate_inner(draft, pickable, enemy_lanes, comfort, Some(tier), false).await
     }
 
     /// Like `evaluate`, but keeps every ranked candidate (no top-N cut) and can score at a
@@ -428,7 +429,8 @@ impl Recommender {
     }
 
     pub async fn lane_stats(&self, cid: i32, lane: &str) -> Option<Arc<ChampStats>> {
-        let tier = self.tier();
+        let lola = self.lola.read().unwrap().clone();
+        let tier = &lola.tier;
         let key = (tier.clone(), cid, lane.to_string());
         if let Some(hit) = self.stats_cache.read().unwrap().get(&key) {
             return hit.clone();
@@ -445,7 +447,6 @@ impl Recommender {
             self.stats_cache.write().unwrap().insert(key, Some(Arc::clone(&arc)));
             return Some(arc);
         }
-        let lola = self.lola.read().unwrap().clone();
         let before = lola.fetch.failures();
         let s = lola.champ_stats(&self.champs.slug(cid), lane).await.map(Arc::new);
         if lola.fetch.failures() == before {
@@ -502,10 +503,11 @@ impl Recommender {
         draft: &DraftState,
         pickable: Option<&HashSet<i32>>,
         comfort: &HashMap<i32, Comfort>,
+        tier: &str,
     ) -> Result<BanEvaluation, String> {
         let role = Self::role_for(draft).ok_or_else(|| "no assigned role".to_string())?;
-        let ev = self.evaluate(draft, pickable, None, comfort).await?;
-        let pool = self.pool(&role, None, |_| {}).await;
+        let ev = self.evaluate(draft, pickable, None, comfort, tier).await?;
+        let pool = self.pool(&role, Some(tier), |_| {}).await;
         let cfg = self.cfg.read().unwrap().clone();
         let picks: Vec<&ChampStats> = ev
             .recs
@@ -524,7 +526,7 @@ impl Recommender {
             exclude.insert(r.champion_id);
         }
 
-        let lola = self.lola.read().unwrap().clone();
+        let lola = self.lola.read().unwrap().at_tier(tier);
         let (r0, r1, r2, r3, r4) = tokio::join!(
             lola.tier_list(LANES[0], None),
             lola.tier_list(LANES[1], None),
@@ -586,10 +588,12 @@ impl Recommender {
         &self,
         champion_id: i32,
         role: &str,
+        tier: &str,
         enemies: &HashMap<String, i32>,
         extra: &HashMap<String, f64>,
     ) -> BuildEvaluation {
-        let (cfg, lola) = (self.cfg.read().unwrap().clone(), self.lola.read().unwrap().clone());
+        let cfg = self.cfg.read().unwrap().clone();
+        let lola = self.lola.read().unwrap().at_tier(tier);
         let slug = self.champs.slug(champion_id);
         let raw_base = lola.build_full(&slug, role).await;
         let mut base = builds::parse_build(&raw_base);
@@ -634,7 +638,7 @@ impl Recommender {
             }
         }
 
-        let damage = self.enemy_damage(enemies).await;
+        let damage = self.enemy_damage(enemies, &lola).await;
         BuildEvaluation {
             champion_id,
             role: role.to_string(),
@@ -645,8 +649,11 @@ impl Recommender {
         }
     }
 
-    pub async fn enemy_damage(&self, enemies: &HashMap<String, i32>) -> HashMap<i32, HashMap<String, f64>> {
-        let lola = self.lola.read().unwrap().clone();
+    async fn enemy_damage(
+        &self,
+        enemies: &HashMap<String, i32>,
+        lola: &Lolalytics,
+    ) -> HashMap<i32, HashMap<String, f64>> {
         let mut set = tokio::task::JoinSet::new();
         for (lane, &cid) in enemies {
             if !LANES.contains(&lane.as_str()) {
