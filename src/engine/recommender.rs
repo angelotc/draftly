@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::domain::blind_report::{BlindReportEntry, role_report};
 use crate::domain::builds::{self, Build};
@@ -8,12 +8,15 @@ use crate::domain::champions::Champions;
 use crate::domain::config::Config;
 use crate::domain::ddragon::Assets;
 use crate::domain::lcu::DraftState;
+use crate::domain::pro::{ProData, blend, blend_rows};
 use crate::domain::scoring::{
-    Blind, ChampStats, Comfort, LANES, Recommendation, Threat, assign_enemy_lanes, ban_threats,
-    infer_enemy_lanes, rank_blind, recommend,
+    Blind, ChampStats, Comfort, LANES, ProBlindSignal, Recommendation, TIER_BLENDED, TIER_MASTER, Threat,
+    TierRow,
+    assign_enemy_lanes, ban_threats, infer_enemy_lanes, rank_blind, recommend,
 };
 use crate::data::ddragon_client::{load_assets, load_champions};
 use crate::data::lolalytics::Lolalytics;
+use crate::data::pro::load as load_pro;
 
 pub const DAMAGE_TYPES: &[&str] = &["physical", "magic", "true"];
 
@@ -36,6 +39,8 @@ pub struct BuildEvaluation {
     pub damage: HashMap<i32, HashMap<String, f64>>,
     /// Threat multiplier per enemy champion id (empty = 1.0 for everyone).
     pub threat: HashMap<i32, f64>,
+    /// Where the build's data comes from when it is not the selected tier's ("" = the tier itself).
+    pub source: &'static str,
 }
 
 impl BuildEvaluation {
@@ -63,6 +68,8 @@ pub struct Recommender {
     pub champs: Champions,
     pub assets: Assets,
     pub lola: RwLock<Lolalytics>,
+    /// Pro (GRID) statistics blended into Master+; `None` when the file is absent.
+    pub pro: Option<Arc<ProData>>,
     pub pools: RwLock<HashMap<(String, String), Arc<HashMap<i32, ChampStats>>>>,
     pub stats_cache: RwLock<HashMap<(String, i32, String), Option<Arc<ChampStats>>>>,
     pub pool_locks: tokio::sync::Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>,
@@ -72,27 +79,67 @@ impl Recommender {
     pub async fn load(cfg: Config) -> Result<Self, String> {
         let champs = load_champions(None).await?;
         let assets = load_assets(&champs.version, None).await;
-        let lola = Lolalytics::new(&cfg.tier, cfg.days);
+        let lola = Lolalytics::new(TIER_MASTER, cfg.days);
+        let pro = Self::load_pro(&cfg, &champs).await;
         Ok(Self {
             cfg: RwLock::new(cfg),
             champs,
             assets,
             lola: RwLock::new(lola),
+            pro,
             pools: RwLock::new(HashMap::new()),
             stats_cache: RwLock::new(HashMap::new()),
             pool_locks: tokio::sync::Mutex::new(HashMap::new()),
         })
     }
 
-    pub fn from_parts(cfg: Config, champs: Champions, assets: Assets, lola: Lolalytics) -> Self {
+    pub fn from_parts(
+        cfg: Config,
+        champs: Champions,
+        assets: Assets,
+        lola: Lolalytics,
+        pro: Option<Arc<ProData>>,
+    ) -> Self {
         Self {
             cfg: RwLock::new(cfg),
             champs,
             assets,
             lola: RwLock::new(lola),
+            pro,
             pools: RwLock::new(HashMap::new()),
             stats_cache: RwLock::new(HashMap::new()),
             pool_locks: tokio::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The pro aggregate at `[pro] path`, or `None` when there is none and the app must do
+    /// without the pro blend.
+    async fn load_pro(cfg: &Config, champs: &Champions) -> Option<Arc<ProData>> {
+        let path = cfg.pro.resolve_path();
+        if !path.is_file() {
+            info!(
+                "no pro data at {}; run scripts/pro_aggregate.py to blend pro data in",
+                path.display()
+            );
+            return None;
+        }
+        let champs = champs.clone();
+        match tokio::task::spawn_blocking(move || load_pro(&path, &champs)).await {
+            Ok(Ok(pro)) => {
+                if !pro.skipped.is_empty() {
+                    let names = pro.skipped.join(", ");
+                    warn!("pro data: skipped names Data Dragon does not know: {names}");
+                }
+                Some(Arc::new(pro))
+            }
+            Ok(Err(e)) => {
+                warn!("pro data unusable: {e}");
+                None
+            }
+            Err(e) => {
+                warn!("loading pro data: {e}");
+                None
+            }
         }
     }
 
@@ -104,12 +151,19 @@ impl Recommender {
         }
     }
 
+    /// The only tier the app serves: Master+ with the pro data blended in (plain Master+ when
+    /// there is no pro file).
     pub fn tier(&self) -> String {
-        self.lola.read().unwrap().tier.clone()
+        TIER_BLENDED.to_string()
     }
 
-    pub fn set_tier(&self, tier: &str) {
-        self.lola.write().unwrap().tier = tier.to_string();
+    /// What the header shows after the tier: the window of data behind it.
+    pub fn window_label(&self) -> String {
+        let days = self.cfg.read().unwrap().days;
+        match &self.pro {
+            Some(pro) => format!("Master+ last {days} days + {}", pro.label()),
+            None => format!("Master+ last {days} days"),
+        }
     }
 
     pub fn cached_pool(&self, role: &str, tier: Option<&str>) -> Option<Arc<HashMap<i32, ChampStats>>> {
@@ -141,12 +195,50 @@ impl Recommender {
         if let Some(p) = self.pools.read().unwrap().get(&key).cloned() {
             return p;
         }
-        let loaded = Arc::new(self.load_pool(role, &t, &mut progress).await);
+        let loaded = Arc::new(self.load_pool(role, &mut progress).await);
         self.pools.write().unwrap().insert(key, Arc::clone(&loaded));
         loaded
     }
 
-    async fn load_pool<F>(&self, role: &str, tier: &str, progress: &mut F) -> HashMap<i32, ChampStats>
+    /// The role's champion statistics: Master+ with the pro data blended in.
+    async fn load_pool<F>(&self, role: &str, progress: &mut F) -> HashMap<i32, ChampStats>
+    where
+        F: FnMut(String),
+    {
+        let mut pool = self.load_lolalytics_pool(role, TIER_MASTER, progress).await;
+        let by = self.cfg.read().unwrap().pro.blend();
+        if let Some(stats) = self.pro.as_ref().and_then(|p| p.champs.get(role)) {
+            for s in pool.values_mut() {
+                if let Some(p) = stats.get(&s.champion_id) {
+                    *s = blend(s, p, by);
+                }
+            }
+        }
+        pool
+    }
+
+    /// The tier-list rows (pick rate per champion) of `lane`, on the same terms as `load_pool`.
+    async fn rows(&self, lane: &str) -> HashMap<i32, TierRow> {
+        let master = self.master_lola().tier_list(lane, None).await;
+        blend_rows(master, self.pro_rows(lane), self.cfg.read().unwrap().pro.blend())
+    }
+
+    /// The pro aggregate's tier-list rows for `lane`, or `None` without the aggregate.
+    fn pro_rows(&self, lane: &str) -> Option<&HashMap<i32, TierRow>> {
+        self.pro.as_ref().and_then(|p| p.rows.get(lane))
+    }
+
+    /// The pro aggregate's statistics for `cid` in `lane`, or `None` without the aggregate.
+    fn pro_stats(&self, lane: &str, cid: i32) -> Option<&ChampStats> {
+        self.pro.as_ref().and_then(|p| p.champ(lane, cid))
+    }
+
+    /// The Lolalytics client behind the blend: always Master+.
+    fn master_lola(&self) -> Lolalytics {
+        self.lola.read().unwrap().at_tier(TIER_MASTER)
+    }
+
+    async fn load_lolalytics_pool<F>(&self, role: &str, tier: &str, progress: &mut F) -> HashMap<i32, ChampStats>
     where
         F: FnMut(String),
     {
@@ -259,7 +351,8 @@ impl Recommender {
         full: bool,
     ) -> Result<Evaluation, String> {
         let role = Self::role_for(draft).ok_or_else(|| "no assigned role".to_string())?;
-        let pool = self.pool(&role, tier, |_| {}).await;
+        let t = tier.map(String::from).unwrap_or_else(|| self.tier());
+        let pool = self.pool(&role, Some(&t), |_| {}).await;
         let cfg = self.cfg.read().unwrap().clone();
 
         let hovers: HashSet<i32> = draft
@@ -341,7 +434,7 @@ impl Recommender {
             let mut blind_taken = taken.clone();
             blind_taken.extend(&draft.enemies);
             let limit = (!full).then(|| cfg.top_n.max(cfg.picks_shown));
-            blind = self.blind(&role, &candidates, &recs, &blind_taken, tier, limit).await;
+            blind = self.blind(&role, &candidates, &recs, &blind_taken, limit).await;
         }
 
         Ok(Evaluation {
@@ -363,18 +456,10 @@ impl Recommender {
         candidates: &[&ChampStats],
         recs: &[Recommendation],
         taken: &HashSet<i32>,
-        tier: Option<&str>,
         limit: Option<usize>,
     ) -> Vec<Blind> {
         let cfg = self.cfg.read().unwrap().clone();
-        let lola = {
-            let l = self.lola.read().unwrap();
-            match tier {
-                Some(t) if t != l.tier => l.at_tier(t),
-                _ => l.clone(),
-            }
-        };
-        let rows = lola.tier_list(role, None).await;
+        let rows = self.rows(role).await;
         let opponents: HashMap<i32, f64> = rows
             .into_iter()
             .filter(|&(c, ref r)| r.pr >= cfg.min_pick_rate && !taken.contains(&c))
@@ -385,7 +470,17 @@ impl Recommender {
             .iter()
             .map(|&s| (s, by_id.get(&s.champion_id).map_or(0.0, |r| r.base)))
             .collect();
-        let mut out = rank_blind(&items, role, &opponents, cfg.k, &cfg.blind);
+        let pro: HashMap<i32, ProBlindSignal> = match (&self.pro, cfg.pro.blind_weight != 0.0) {
+            (Some(p), true) => candidates
+                .iter()
+                .filter_map(|s| {
+                    p.blind_signal(role, s.champion_id, cfg.pro.blind_k, cfg.pro.blind_weight)
+                        .map(|sig| (s.champion_id, sig))
+                })
+                .collect(),
+            _ => HashMap::new(),
+        };
+        let mut out = rank_blind(&items, role, &opponents, cfg.k, &cfg.blind, &pro);
         for b in &mut out {
             if let Some(r) = by_id.get(&b.champion_id) {
                 let sum_of = |labels: &[&str]| -> f64 {
@@ -408,23 +503,32 @@ impl Recommender {
         out
     }
 
-    pub async fn blind_report(&self, role: &str, tier: Option<&str>) -> (Vec<BlindReportEntry>, String, u32) {
+    /// The blind-pick report for `role` at `tier`, with the tier's id and its data window.
+    pub async fn blind_report(
+        &self,
+        role: &str,
+        tier: Option<&str>,
+    ) -> (Vec<BlindReportEntry>, String, String) {
         let cfg = self.cfg.read().unwrap().clone();
         let t = tier.map(String::from).unwrap_or_else(|| self.tier());
-        let lola = {
-            let l = self.lola.read().unwrap();
-            if t == l.tier { l.clone() } else { l.at_tier(&t) }
-        };
         let pool = self.pool(role, Some(&t), |_| {}).await;
-        let pr: HashMap<i32, f64> = lola
-            .tier_list(role, None)
+        let pr: HashMap<i32, f64> = self
+            .rows(role)
             .await
             .into_iter()
             .filter(|(_, r)| r.pr >= cfg.min_pick_rate)
             .map(|(c, r)| (c, r.pr))
             .collect();
-        let report = role_report(&pool, &pr, role, &cfg.weights_for(role), cfg.k, &cfg.blind);
-        (report, t, cfg.days)
+        let report = role_report(
+            &pool,
+            &pr,
+            role,
+            &cfg.weights_for(role),
+            cfg.k,
+            &cfg.blind,
+        );
+        let window = self.window_label();
+        (report, t, window)
     }
 
     pub async fn lane_stats(&self, cid: i32, lane: &str) -> Option<Arc<ChampStats>> {
@@ -445,9 +549,13 @@ impl Recommender {
             self.stats_cache.write().unwrap().insert(key, Some(Arc::clone(&arc)));
             return Some(arc);
         }
-        let lola = self.lola.read().unwrap().clone();
+        let lola = self.master_lola();
         let before = lola.fetch.failures();
-        let s = lola.champ_stats(&self.champs.slug(cid), lane).await.map(Arc::new);
+        let mut s = lola.champ_stats(&self.champs.slug(cid), lane).await.map(Arc::new);
+        if let Some(p) = self.pro_stats(lane, cid) {
+            let by = self.cfg.read().unwrap().pro.blend();
+            s = s.map(|s| Arc::new(blend(&s, p, by)));
+        }
         if lola.fetch.failures() == before {
             self.stats_cache.write().unwrap().insert(key, s.clone());
         }
@@ -524,13 +632,12 @@ impl Recommender {
             exclude.insert(r.champion_id);
         }
 
-        let lola = self.lola.read().unwrap().clone();
         let (r0, r1, r2, r3, r4) = tokio::join!(
-            lola.tier_list(LANES[0], None),
-            lola.tier_list(LANES[1], None),
-            lola.tier_list(LANES[2], None),
-            lola.tier_list(LANES[3], None),
-            lola.tier_list(LANES[4], None),
+            self.rows(LANES[0]),
+            self.rows(LANES[1]),
+            self.rows(LANES[2]),
+            self.rows(LANES[3]),
+            self.rows(LANES[4]),
         );
         let rows = HashMap::from([
             (LANES[0].to_string(), r0),
@@ -589,7 +696,8 @@ impl Recommender {
         enemies: &HashMap<String, i32>,
         extra: &HashMap<String, f64>,
     ) -> BuildEvaluation {
-        let (cfg, lola) = (self.cfg.read().unwrap().clone(), self.lola.read().unwrap().clone());
+        let cfg = self.cfg.read().unwrap().clone();
+        let lola = self.master_lola();
         let slug = self.champs.slug(champion_id);
         let raw_base = lola.build_full(&slug, role).await;
         let mut base = builds::parse_build(&raw_base);
@@ -642,11 +750,12 @@ impl Recommender {
             opponents,
             damage,
             threat: HashMap::new(),
+            source: if self.pro.is_some() { "Master+ build" } else { "" },
         }
     }
 
     pub async fn enemy_damage(&self, enemies: &HashMap<String, i32>) -> HashMap<i32, HashMap<String, f64>> {
-        let lola = self.lola.read().unwrap().clone();
+        let lola = self.master_lola();
         let mut set = tokio::task::JoinSet::new();
         for (lane, &cid) in enemies {
             if !LANES.contains(&lane.as_str()) {
@@ -678,5 +787,70 @@ impl Recommender {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::path::{Path, PathBuf};
+
+    fn champs() -> Champions {
+        Champions::from_json(
+            &json!({"data": {
+                "Gnar": {"key": "150", "id": "Gnar", "name": "Gnar", "image": {"full": "Gnar.png"}, "info": {"attack": 5, "magic": 6}, "tags": ["Fighter"]},
+                "Renekton": {"key": "58", "id": "Renekton", "name": "Renekton", "image": {"full": "Renekton.png"}, "info": {"attack": 5, "magic": 6}, "tags": ["Fighter"]}
+            }}),
+            "1.0",
+        )
+    }
+
+    fn pro() -> Arc<ProData> {
+        Arc::new(
+            ProData::from_json(
+                &json!({
+                    "schema": 1, "first_game": "2026-07-26", "last_game": "2026-10-13", "games": 55, "series": 18,
+                    "rows": {"top": {"Gnar": {"pr": 20.0, "games": 11, "avg_wr_delta": 4.0},
+                                     "Renekton": {"pr": 1.8, "games": 1, "avg_wr_delta": 0.0}}},
+                    "champs": {"top": {
+                        "Gnar": {"wr": 54.0, "games": 11, "matchups": {"top": {"Renekton": [60.0, 3, 2.0]}}, "synergies": {}},
+                        "Renekton": {"wr": 50.0, "games": 1, "matchups": {}, "synergies": {}}}}
+                }),
+                &champs(),
+            )
+            .unwrap(),
+        )
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("draftly_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn the_window_names_the_pro_games_only_when_there_are_some() {
+        let rec = Recommender::from_parts(
+            Config::default(),
+            champs(),
+            Assets::default(),
+            Lolalytics::with_cache_dir("master_plus", 14, temp_dir("pro")),
+            Some(pro()),
+        );
+        assert_eq!(rec.tier(), "blended");
+        assert_eq!(rec.window_label(), "Master+ last 14 days + 55 pro games 2026");
+    }
+
+    #[test]
+    fn without_pro_data_the_window_is_lolalytics_only() {
+        let rec = Recommender::from_parts(
+            Config::default(),
+            champs(),
+            Assets::default(),
+            Lolalytics::with_cache_dir("master_plus", 14, temp_dir("nopro")),
+            None,
+        );
+        assert_eq!(rec.window_label(), "Master+ last 14 days");
     }
 }

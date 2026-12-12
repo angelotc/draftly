@@ -1,6 +1,6 @@
 use egui::{Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rangef, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 
-use crate::engine::views::{BlindView, ChampRef, ContribView, PicksView, RecView};
+use crate::engine::views::{AnswersView, BlindView, ChampRef, ContribView, PicksView, ProBlindView, RecView};
 
 use crate::images::ImageCache;
 use crate::ui::theme::{ACCENT, ALLY, DIM, ENEMY, LINE, LINE2, MUTED, NEG, PANEL, POS, RAISED, TEXT, TEXT2, fmt_signed, heat_bg, short_lane, strong, strong_font};
@@ -393,6 +393,12 @@ pub fn render_best_picks(
 
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(Vec2::new(main_w, height), Layout::top_down(Align::Min), |ui| {
+            if d.locked.is_none()
+                && let Some(a) = &d.answers
+            {
+                render_pro_answers(ui, a, imgs);
+                ui.add_space(6.0);
+            }
             if let Some(locked) = &d.locked {
                 ui.horizontal(|ui| {
                     imgs.paint_icon(ui, &locked.name, &locked.icon, Vec2::splat(18.0), 4.0, Color32::WHITE);
@@ -430,6 +436,7 @@ pub fn render_best_picks(
                                 top_score,
                                 reason: best_reason(r),
                                 rank_color: if selected { ACCENT } else { DIM },
+                                pro_answer: r.pro_answer,
                             };
                             paint_simple_row(ui, imgs, &columns, row, &row_data);
                         }
@@ -483,6 +490,9 @@ pub fn render_best_picks(
                         paint_rank(ui, columns.cell(row, 0), r.rank, if selected { ACCENT } else { DIM });
                         paint_table_champion(ui, imgs, columns.cell(row, 1), &r.champ);
                         table_text(ui, columns.champion_name(row), Align::Min, &r.champ.name, strong_font(14.0), TEXT);
+                        if r.pro_answer {
+                            paint_pro_answer_tag(ui, columns.champion_name(row), &r.champ.name);
+                        }
                         let color = if r.score >= 0.0 { POS } else { NEG };
                         paint_score(
                             ui,
@@ -535,6 +545,64 @@ pub fn render_best_picks(
     });
 }
 
+/// "Pro answer" tag after a champion's name: the pros often answered the enemy laner with it.
+fn paint_pro_answer_tag(ui: &Ui, name_cell: Rect, name: &str) {
+    let font = strong_font(9.5);
+    let name_w = ui.painter().layout_no_wrap(name.to_owned(), strong_font(14.0), TEXT).size().x;
+    let text_w = ui.painter().layout_no_wrap("Pro answer".to_owned(), font.clone(), ACCENT).size().x;
+    let left = name_cell.min.x + name_w + 8.0;
+    if left + text_w + 8.0 > name_cell.max.x {
+        return;
+    }
+    let tag = Rect::from_center_size(
+        Pos2::new(left + (text_w + 8.0) / 2.0, name_cell.center().y),
+        Vec2::new(text_w + 8.0, 15.0),
+    );
+    ui.painter().rect_stroke(tag, CornerRadius::same(4), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+    ui.painter().text(tag.center(), Align2::CENTER_CENTER, "Pro answer", font, ACCENT);
+}
+
+/// "Pros answer <enemy> with:" and the most common responses with share, shrunk win rate and games.
+fn render_pro_answers(ui: &mut Ui, a: &AnswersView, imgs: &mut ImageCache) {
+    egui::Frame::new()
+        .fill(RAISED)
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.label(strong(format!("Pros answer {} with:", a.enemy.name)).size(12.0).color(TEXT2));
+                for r in &a.rows {
+                    let tint = if r.tentative { Color32::from_rgba_unmultiplied(255, 255, 255, 110) } else { Color32::WHITE };
+                    let (name_col, stat_col) = if r.tentative { (DIM, DIM) } else { (TEXT, MUTED) };
+                    let resp = ui
+                        .horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            imgs.paint_icon(ui, &r.champ.name, &r.champ.icon, Vec2::splat(18.0), 4.0, tint);
+                            ui.label(strong(&r.champ.name).size(12.0).color(name_col));
+                            ui.label(RichText::new(format!("{}% · {:.0}% WR · n={}", r.share, r.wr, r.n)).size(11.0).color(stat_col));
+                        })
+                        .response;
+                    resp.on_hover_text(format!(
+                        "{}: {}% of the pro answers, {:.1}% win rate as played ({:.1}% shrunk toward 50 for the {} games){}",
+                        r.champ.name,
+                        r.share,
+                        r.raw_wr,
+                        r.wr,
+                        r.n,
+                        if r.tentative { "\nToo few games to lean on." } else { "" }
+                    ));
+                }
+            });
+        });
+}
+
+/// The pros' blind record as one line, e.g. `Pro blind: +1.2 (first-round 34%, n=41)`.
+pub(super) fn pro_blind_line(p: &ProBlindView) -> String {
+    format!("Pro blind: {} (first-round {}%, n={})", fmt_signed(p.value, 1), p.first_round, p.n)
+}
+
 fn simple_header(ui: &mut Ui, columns: &TableColumns) {
     let (header, _) = columns.row(ui, 26.0, Sense::hover());
     columns.champion_heading(ui, header, "Pick");
@@ -550,12 +618,16 @@ struct SimpleRow<'a> {
     top_score: f64,
     reason: String,
     rank_color: Color32,
+    pro_answer: bool,
 }
 
 fn paint_simple_row(ui: &mut Ui, imgs: &mut ImageCache, columns: &TableColumns, row: Rect, r: &SimpleRow) {
     paint_rank(ui, columns.cell(row, 0), r.rank, r.rank_color);
     paint_table_champion(ui, imgs, columns.cell(row, 1), r.champ);
     table_text(ui, columns.champion_name(row), Align::Min, &r.champ.name, strong_font(14.0), TEXT);
+    if r.pro_answer {
+        paint_pro_answer_tag(ui, columns.champion_name(row), &r.champ.name);
+    }
     let color = if r.score >= 0.0 { POS } else { NEG };
     paint_score(ui, columns.cell(row, 2), &fmt_signed(r.score, 2), color, (r.score.abs() / r.top_score) as f32);
     table_text(ui, columns.cell(row, 3).with_min_x(columns.cell(row, 3).min.x + 10.0), Align::Min, &r.reason, FontId::proportional(12.5), TEXT2);
@@ -837,6 +909,7 @@ pub fn render_blind_picks(ui: &mut Ui, d: &PicksView, detailed: bool, imgs: &mut
                         top_score,
                         reason: blind_reason(r),
                         rank_color: if top { ACCENT } else { DIM },
+                        pro_answer: false,
                     };
                     paint_simple_row(ui, imgs, &columns, row, &row_data);
                 }
@@ -862,7 +935,20 @@ pub fn render_blind_picks(ui: &mut Ui, d: &PicksView, detailed: bool, imgs: &mut
                 paint_row(ui, row, top.then_some(ACCENT), false, false);
                 paint_rank(ui, columns.cell(row, 0), r.rank, if top { ACCENT } else { DIM });
                 paint_table_champion(ui, imgs, columns.cell(row, 1), &r.champ);
-                table_text(ui, columns.champion_name(row), Align::Min, &r.champ.name, strong_font(14.0), TEXT);
+                let name_cell = columns.champion_name(row);
+                if let Some(p) = &r.pro_blind {
+                    table_text(ui, name_cell.with_max_y(row.top() + 28.0), Align::Min, &r.champ.name, strong_font(14.0), TEXT);
+                    table_text(
+                        ui,
+                        name_cell.with_min_y(row.top() + 28.0),
+                        Align::Min,
+                        &pro_blind_line(p),
+                        FontId::proportional(10.5),
+                        if p.value >= 0.0 { POS } else { NEG },
+                    );
+                } else {
+                    table_text(ui, name_cell, Align::Min, &r.champ.name, strong_font(14.0), TEXT);
+                }
                 let color = if r.score >= 0.0 { POS } else { NEG };
                 paint_score(
                     ui,
@@ -881,7 +967,7 @@ pub fn render_blind_picks(ui: &mut Ui, d: &PicksView, detailed: bool, imgs: &mut
                     fmt_signed(r.mean, 1),
                     fmt_signed(r.tail, 1),
                 ));
-                paint_heat(ui, columns.cell(row, 6), response.id.with(6), Some(r.value), max_risk, "Blind risk contribution");
+                paint_heat(ui, columns.cell(row, 6), response.id.with(6), Some(r.value), max_risk, &risk_tip(r));
 
                 let counters = columns.cell(row, 7);
                 for (idx, c) in r.counters.iter().take(3).enumerate() {
@@ -933,6 +1019,18 @@ fn paint_blind_axis(ui: &Ui, track: Rect, lo: f64, hi: f64) {
     }
 }
 
+fn risk_tip(r: &BlindView) -> String {
+    match &r.pro_blind {
+        Some(p) => format!(
+            "Blind risk contribution, including {} from the pros' blind picks.\n{} ({} pts over 50% win rate when picked before the lane opponent)",
+            fmt_signed(p.value, 2),
+            pro_blind_line(p),
+            fmt_signed(p.delta, 1)
+        ),
+        None => "Blind risk contribution".to_string(),
+    }
+}
+
 fn paint_blind_track(ui: &Ui, track: Rect, lo: f64, hi: f64, r: &BlindView) {
     let x_of = |value| blind_track_x(track, lo, hi, value);
     let p = ui.painter().with_clip_rect(track);
@@ -977,7 +1075,7 @@ mod tests {
     }
 
     fn rec(contributions: Vec<ContribView>) -> RecView {
-        RecView { rank: 0, champ: champ("Pick"), score: 0.0, base: 0.0, contributions }
+        RecView { rank: 0, champ: champ("Pick"), score: 0.0, base: 0.0, contributions, pro_answer: false }
     }
 
     fn blind(value: f64, counters: &[&str]) -> BlindView {
@@ -990,6 +1088,7 @@ mod tests {
             tail: 0.0,
             synergy: 0.0,
             coverage: 0,
+            pro_blind: None,
             counters: counters
                 .iter()
                 .map(|n| crate::engine::views::CounterView { champ: champ(n), delta: -2.0, games: 10 })

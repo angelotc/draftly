@@ -7,18 +7,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use crate::domain::config::{Config, StreamConfig, data_dir, load_ui_settings, save_ui_settings};
+use crate::domain::config::{Config, StreamConfig, data_dir, save_ui_settings};
 use crate::domain::lcu::LcuCreds;
 use crate::domain::live::{LiveGame, parse_live};
 use crate::domain::players::PlayerStats;
 use crate::domain::review::{SOURCE_LIVE, SOURCE_REPLAYED};
-use crate::domain::scoring::{ChampStats, Comfort, DraftOdds, LANES, draft_odds};
+use crate::domain::scoring::{ChampStats, Comfort, DraftOdds, LANES, TIER_BLENDED, draft_odds};
 use crate::domain::threat;
 use crate::domain::state::{Event, Session, Stage};
 use crate::data::lcu::{LcuClient, read_lockfile};
 use crate::data::lcu_data::{Mastery, fetch_mastery, sync_history};
 use crate::data::live::{GameRecorder, LiveClient};
 use crate::data::opgg::OpGG;
+use crate::data::probuilds::ProBuilds;
 use crate::data::players::{PlayerClient, game_refs, load_all, region};
 use crate::data::store::Store;
 use crate::data::stream::{LiveStreamer, StreamDraftPayload};
@@ -26,7 +27,7 @@ use crate::data::stream::{LiveStreamer, StreamDraftPayload};
 use super::recommender::{BuildEvaluation, Evaluation, Recommender};
 use super::review::{build_review, decision_board};
 use super::views::{
-    ClientScreen, ExploreReportView, GameScreen, ReviewListView, TIERS, bans_view, build_view,
+    ChampRef, ClientScreen, ExploreReportView, GameScreen, HeaderView, ProTarget, ReviewListView, bans_view, build_view,
     explore_report_view, header_view, ingame_build_view, local_offset_secs, picks_view,
     players_view, review_list_view, stage_message,
 };
@@ -96,6 +97,7 @@ pub struct Controller {
     pub store: Option<Arc<Store>>,
     pub rec: Mutex<Option<Arc<Recommender>>>,
     pub streamer: Arc<LiveStreamer>,
+    pub probuilds: Arc<ProBuilds>,
     state: Mutex<InnerState>,
     live_client: tokio::sync::Mutex<Option<LiveClient>>,
     screen_tx: watch::Sender<ScreenUpdate>,
@@ -105,11 +107,18 @@ pub struct Controller {
     backfill: tokio::sync::Mutex<()>,
 }
 
+/// Header for `role` at `tier`: the tier's label and the window of data behind it.
+fn header_for(rec: Option<&Recommender>, role: Option<&str>, tier: &str, days: u32) -> HeaderView {
+    let window = rec.map_or_else(|| format!("Master+ last {days} days"), |r| r.window_label());
+    header_view(role, tier, &window)
+}
+
 impl Controller {
     pub fn new(cfg: Config, store: Option<Arc<Store>>) -> (Arc<Self>, watch::Receiver<ScreenUpdate>) {
         let lockfile = Arc::new(tokio::sync::RwLock::new(cfg.lockfile.clone()));
         let init_screen = ScreenUpdate::Client(ClientScreen {
-            header: header_view(None, &cfg.tier, cfg.days),
+            pro: None,
+            header: header_for(None, None, TIER_BLENDED, cfg.days),
             status: "waiting".into(),
             message: "Waiting for the League client...".into(),
             detail: String::new(),
@@ -128,6 +137,7 @@ impl Controller {
             store,
             rec: Mutex::new(None),
             streamer: Arc::new(LiveStreamer::new()),
+            probuilds: Arc::new(ProBuilds::new()),
             state: Mutex::new(InnerState {
                 cfg,
                 session: Session::default(),
@@ -166,7 +176,10 @@ impl Controller {
     }
 
     pub fn set_repaint_hook(&self, hook: impl Fn() + Send + Sync + 'static) {
-        *self.on_repaint.lock().unwrap() = Some(Box::new(hook));
+        let hook = Arc::new(hook);
+        let pb_hook = Arc::clone(&hook);
+        self.probuilds.set_repaint(move || pb_hook());
+        *self.on_repaint.lock().unwrap() = Some(Box::new(move || hook()));
     }
 
     fn emit(&self, update: ScreenUpdate) {
@@ -216,17 +229,6 @@ impl Controller {
         self.show_status("Loading champion data...", "waiting");
         let cfg = self.state.lock().unwrap().cfg.clone();
         let rec = Recommender::load(cfg).await?;
-        let saved_tier = load_ui_settings().tier;
-        if let Some(t) = saved_tier
-            && TIERS.iter().any(|&(id, _)| id == t)
-        {
-            rec.set_tier(&t);
-        } else {
-            let cur = rec.tier();
-            if !TIERS.iter().any(|&(id, _)| id == cur) {
-                rec.set_tier(TIERS[0].0);
-            }
-        }
         *self.rec.lock().unwrap() = Some(Arc::new(rec));
         self.render(self.clone()).await;
         Ok(())
@@ -237,9 +239,7 @@ impl Controller {
     }
 
     pub fn tier(&self) -> String {
-        self.get_rec()
-            .map(|r| r.tier())
-            .unwrap_or_else(|| self.state.lock().unwrap().cfg.tier.clone())
+        TIER_BLENDED.to_string()
     }
 
     pub fn main_role(&self) -> Option<String> {
@@ -258,8 +258,8 @@ impl Controller {
 
     pub async fn explore_report(&self, role: &str, tier: &str) -> Result<ExploreReportView, String> {
         let rec = self.get_rec().ok_or_else(|| "stats not ready".to_string())?;
-        let (report, t, days) = rec.blind_report(role, Some(tier)).await;
-        Ok(explore_report_view(&report, &rec.champs, role, &t, days))
+        let (report, t, window) = rec.blind_report(role, Some(tier)).await;
+        Ok(explore_report_view(&report, &rec.champs, role, &t, &window))
     }
 
     fn comfort_for(&self, role: &str) -> HashMap<i32, Comfort> {
@@ -302,11 +302,12 @@ impl Controller {
         let rec = self.get_rec();
         let st = self.state.lock().unwrap();
         let stage = st.session.stage();
-        let tier = rec.as_ref().map(|r| r.tier()).unwrap_or_else(|| st.cfg.tier.clone());
-        let header = header_view(None, &tier, st.cfg.days);
+        let tier = TIER_BLENDED.to_string();
+        let header = header_for(rec.as_deref(), None, &tier, st.cfg.days);
         if stage == Stage::Ingame && st.ingame_shown {
             let (teams, players_note) = Self::game_players_snapshot(&st, rec.as_deref());
             self.emit(ScreenUpdate::Game(GameScreen {
+                pro: None,
                 header,
                 status: kind.to_string(),
                 build: None,
@@ -318,6 +319,7 @@ impl Controller {
         }
         let explore = !stage.is_draft() && rec.is_some();
         self.emit(ScreenUpdate::Client(ClientScreen {
+            pro: None,
             header,
             status: kind.to_string(),
             message: message.to_string(),
@@ -371,7 +373,7 @@ impl Controller {
                 return;
             }
             let stage = st.session.stage();
-            let tier = rec.as_ref().map(|r| r.tier()).unwrap_or_else(|| st.cfg.tier.clone());
+            let tier = TIER_BLENDED.to_string();
             let days = st.cfg.days;
 
             if stage == Stage::Ingame && st.ingame_shown {
@@ -394,6 +396,7 @@ impl Controller {
                 let mut build_note = String::new();
                 let mut kind = "active".to_string();
                 let mut role_out = None;
+                let mut pro = None;
 
                 if let (Some(g), Some(rec)) = (&live, &rec) {
                     let cid = rec.champs.id_from_slug(&g.champion);
@@ -404,6 +407,17 @@ impl Controller {
                     };
                     if let (Some(cid), true) = (cid, !role.is_empty()) {
                         role_out = Some(role.clone());
+                        // The lane opponent comes from the Live Client Data API (enemy by lane).
+                        pro = Some(ProTarget {
+                            champ: ChampRef::from_id(cid, &rec.champs),
+                            role: role.clone(),
+                            opponent: g
+                                .enemies
+                                .get(&role)
+                                .and_then(|n| rec.champs.id_from_slug(n))
+                                .map(|id| ChampRef::from_id(id, &rec.champs)),
+                            region: cfg.probuilds_region.clone(),
+                        });
                         let enemies: HashMap<String, i32> = g
                             .enemies
                             .iter()
@@ -475,7 +489,8 @@ impl Controller {
                 }
 
                 self.emit(ScreenUpdate::Game(GameScreen {
-                    header: header_view(role_out.as_deref(), &tier, days),
+                    pro,
+                    header: header_for(rec.as_deref(), role_out.as_deref(), &tier, days),
                     status: kind,
                     build,
                     build_note,
@@ -500,7 +515,8 @@ impl Controller {
                 let auto_copy_live_url = st.cfg.stream.auto_copy_link;
                 drop(st);
                 self.emit(ScreenUpdate::Client(ClientScreen {
-                    header: header_view(None, &tier, days),
+                    pro: None,
+                    header: header_for(rec.as_deref(), None, &tier, days),
                     status: "waiting".into(),
                     message: msg,
                     detail,
@@ -533,7 +549,8 @@ impl Controller {
         };
         let Some(role) = Recommender::role_for(&draft) else {
             self.emit(ScreenUpdate::Client(ClientScreen {
-                header: header_view(None, &tier, days),
+                pro: None,
+                header: header_for(Some(&rec), None, &tier, days),
                 status: "waiting".into(),
                 message: "No assigned role in this queue - recommendations need a position (draft or ranked).".into(),
                 detail: String::new(),
@@ -553,7 +570,8 @@ impl Controller {
         if !rec.has_pool(&role, Some(&tier)) {
             self_arc.clone().spawn_pool(role.clone(), tier.clone());
             self.emit(ScreenUpdate::Client(ClientScreen {
-                header: header_view(Some(&role), &tier, days),
+                pro: None,
+                header: header_for(Some(&rec), Some(&role), &tier, days),
                 status: "waiting".into(),
                 message: format!("Loading {role} stats ({tier})..."),
                 detail: String::new(),
@@ -586,7 +604,7 @@ impl Controller {
         }
 
         let odds = self.compute_odds(&self_arc, &rec, &ev, &cfg);
-        let picks = picks_view(&ev, &rec.champs, &enemy_lanes, odds.as_ref(), cfg.picks_shown);
+        let picks = picks_view(&ev, &rec.champs, &enemy_lanes, odds.as_ref(), cfg.picks_shown, rec.pro.as_deref());
 
         let bans = if stage == Stage::Ban {
             rec.bans(&draft, pickable.as_ref(), &comfort)
@@ -597,6 +615,7 @@ impl Controller {
             None
         };
 
+        let mut pro = None;
         let build = if stage == Stage::Locked {
             let enemies: HashMap<String, i32> = ev
                 .lanes
@@ -606,6 +625,13 @@ impl Controller {
                 .collect();
             let mut sorted_e: Vec<(String, i32)> = enemies.iter().map(|(l, &c)| (l.clone(), c)).collect();
             sorted_e.sort();
+            // The lane opponent is the enemy placed in the user's role (inferred or set by hand).
+            pro = Some(ProTarget {
+                champ: ChampRef::from_id(ev.draft.my_locked, &rec.champs),
+                role: ev.role.clone(),
+                opponent: enemies.get(&ev.role).map(|&id| ChampRef::from_id(id, &rec.champs)),
+                region: cfg.probuilds_region.clone(),
+            });
             let key = (ev.draft.my_locked, ev.role.clone(), tier.clone(), sorted_e, Vec::new());
             if let Some((ck, bev)) = &build_cache
                 && *ck == key
@@ -629,7 +655,8 @@ impl Controller {
         }
 
         self.emit(ScreenUpdate::Client(ClientScreen {
-            header: header_view(Some(&role), &tier, days),
+            pro,
+            header: header_for(Some(&rec), Some(&role), &tier, days),
             status: "active".into(),
             message: String::new(),
             detail: String::new(),
@@ -718,11 +745,7 @@ impl Controller {
             let Some(role) = Recommender::role_for(&board) else {
                 continue;
             };
-            let tier = row
-                .tier
-                .clone()
-                .filter(|t| TIERS.iter().any(|&(id, _)| id == t))
-                .unwrap_or_else(|| rec.tier());
+            let tier = rec.tier();
             let comfort = self.comfort_for(&role);
             let ev = match rec.evaluate_full(&board, None, None, &comfort, Some(&tier)).await {
                 Ok(ev) => ev,
@@ -1459,16 +1482,6 @@ impl Controller {
         }
     }
 
-    pub async fn set_tier(self: &Arc<Self>, tier: &str) {
-        if TIERS.iter().any(|&(id, _)| id == tier)
-            && let Some(rec) = self.get_rec()
-        {
-            rec.set_tier(tier);
-            save_ui_settings(|s| s.tier = Some(tier.to_string()));
-        }
-        self.render(Arc::clone(self)).await;
-    }
-
     pub async fn set_enemy_lane(self: &Arc<Self>, champion_id: i32, lane: &str) {
         self.state
             .lock()
@@ -1519,7 +1532,7 @@ mod tests {
         let champs = Champions::from_json(&json!({"data": {"Thresh": {"key": "412", "id": "Thresh", "name": "Thresh", "image": {"full": "Thresh.png"}, "info": {"attack": 5, "magic": 6}, "tags": ["Support"]}}}), "1.0");
         let assets = Assets::default();
         let lola = Lolalytics::with_cache_dir("master_plus", 14, dir.join("cache"));
-        let rec = Arc::new(Recommender::from_parts(Config::default(), champs, assets, lola));
+        let rec = Arc::new(Recommender::from_parts(Config::default(), champs, assets, lola, None));
         // Pre-populate support pool so render does not hit the network
         let mut pool = HashMap::new();
         pool.insert(
@@ -1537,7 +1550,7 @@ mod tests {
         rec.pools
             .write()
             .unwrap()
-            .insert(("master_plus".into(), "support".into()), Arc::new(pool));
+            .insert((TIER_BLENDED.into(), "support".into()), Arc::new(pool));
         *ctl.rec.lock().unwrap() = Some(rec);
 
         let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/session.json");
@@ -1578,7 +1591,7 @@ mod tests {
         let (ctl, _rx) = Controller::new(Config::default(), Some(Arc::clone(&store)));
         let champs = Champions::from_json(&json!({"data": {"Thresh": {"key": "412", "id": "Thresh", "name": "Thresh", "image": {"full": "Thresh.png"}, "info": {"attack": 5, "magic": 6}, "tags": ["Support"]}}}), "1.0");
         let lola = Lolalytics::with_cache_dir("master_plus", 14, dir.join("cache"));
-        let rec = Arc::new(Recommender::from_parts(Config::default(), champs, Assets::default(), lola));
+        let rec = Arc::new(Recommender::from_parts(Config::default(), champs, Assets::default(), lola, None));
         let mut pool = HashMap::new();
         pool.insert(
             412,
@@ -1595,7 +1608,7 @@ mod tests {
         rec.pools
             .write()
             .unwrap()
-            .insert(("master_plus".into(), "support".into()), Arc::new(pool));
+            .insert((TIER_BLENDED.into(), "support".into()), Arc::new(pool));
         *ctl.rec.lock().unwrap() = Some(rec);
         let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/session.json");
         let ses = serde_json::from_str(&std::fs::read_to_string(fixture_path).unwrap()).unwrap();

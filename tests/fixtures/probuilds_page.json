@@ -1,0 +1,584 @@
+{
+ "status": "ok",
+ "rows": [
+  {
+   "key": "m_eaDVNbCj8Dr3r8U6nWZYI_ATcaUqgnW9C__ivxkyI=:6",
+   "gameId": "m_eaDVNbCj8Dr3r8U6nWZYI_ATcaUqgnW9C__ivxkyI=",
+   "createdAt": "2026-12-12T03:40:00+09:00",
+   "createdAtMs": 1797014400000,
+   "region": "kr",
+   "metaVersion": "16.24",
+   "gameLengthSecond": 1439,
+   "result": "WIN",
+   "pro": {
+    "playerId": 6155,
+    "nickname": "Jaehyuk",
+    "realName": null,
+    "isStreamer": false,
+    "registeredPosition": "TOP",
+    "team": {
+     "id": 105,
+     "name": "Dplus KIA Challengers"
+    },
+    "esportsPlayerPath": null
+   },
+   "participantId": 6,
+   "puuid": null,
+   "championId": 150,
+   "championLevel": 16,
+   "position": "TOP",
+   "spells": [
+    12,
+    4
+   ],
+   "keystoneId": 8008,
+   "primaryPageId": 8000,
+   "secondaryPageId": 8400,
+   "items": [
+    3078,
+    3071,
+    3082,
+    3047,
+    1055,
+    1028
+   ],
+   "trinketId": 3363,
+   "kills": 4,
+   "deaths": 6,
+   "assists": 8,
+   "cs": 180,
+   "csPerMinute": 7.5,
+   "killParticipation": 43,
+   "laneScore": 55,
+   "largestMultiKill": 1,
+   "opScore": {
+    "score": 5.091,
+    "rank": 4,
+    "isMaxInTeam": false,
+    "keyword": "VICTOR"
+   },
+   "opponent": {
+    "championId": 799,
+    "kills": 2,
+    "deaths": 8,
+    "assists": 6
+   }
+  },
+  {
+   "key": "m_eaDVNbCj_q4i1XSsOyWk5p2_nd4L_XW_oOjcrMs1k=:1",
+   "gameId": "m_eaDVNbCj_q4i1XSsOyWk5p2_nd4L_XW_oOjcrMs1k=",
+   "createdAt": "2026-12-12T02:37:08+09:00",
+   "createdAtMs": 1797010628000,
+   "region": "kr",
+   "metaVersion": "16.24",
+   "gameLengthSecond": 1562,
+   "result": "WIN",
+   "pro": {
+    "playerId": 356,
+    "nickname": "Doran",
+    "realName": null,
+    "isStreamer": false,
+    "registeredPosition": "TOP",
+    "team": {
+     "id": 1681,
+     "name": "Dplus KIA"
+    },
+    "esportsPlayerPath": "/players/1923"
+   },
+   "participantId": 1,
+   "puuid": null,
+   "championId": 150,
+   "championLevel": 18,
+   "position": "TOP",
+   "spells": [
+    12,
+    4
+   ],
+   "keystoneId": 8021,
+   "primaryPageId": 8000,
+   "secondaryPageId": 8400,
+   "items": [
+    1120,
+    3053,
+    3091,
+    3078,
+    1057,
+    3047
+   ],
+   "trinketId": 3363,
+   "kills": 3,
+   "deaths": 2,
+   "assists": 6,
+   "cs": 274,
+   "csPerMinute": 10.5,
+   "killParticipation": 47,
+   "laneScore": 60,
+   "largestMultiKill": 1,
+   "opScore": {
+    "score": 5.552,
+    "rank": 4,
+    "isMaxInTeam": false,
+    "keyword": "LATE_BLOOMER"
+   },
+   "opponent": {
+    "championId": 80,
+    "kills": 1,
+    "deaths": 8,
+    "assists": 0
+   }
+  },
+  {
+   "key": "m_eaDVNbCj8xjTxCo6AwabDIhk_JNiuU1vRKvEYU4Jk=:6",
+   "gameId": "m_eaDVNbCj8xjTxCo6AwabDIhk_JNiuU1vRKvEYU4Jk=",
+   "createdAt": "2026-12-12T01:04:25+09:00",
+   "createdAtMs": 1797005065000,
+   "region": "kr",
+   "metaVersion": "16.24",
+   "gameLengthSecond": 1488,
+   "result": "LOSE",
+   "pro": {
+    "playerId": 6155,
+    "nickname": "Jaehyuk",
+    "realName": null,
+    "isStreamer": false,
+    "registeredPosition": "TOP",
+    "team": {
+     "id": 105,
+     "name": "Dplus KIA Challengers"
+    },
+    "esportsPlayerPath": null
+   },
+   "participantId": 6,
+   "puuid": null,
+   "championId": 150,
+   "championLevel": 15,
+   "position": "TOP",
+   "spells": [
+    12,
+    4
+   ],
+   "keystoneId": 8008,
+   "primaryPageId": 8000,
+   "secondaryPageId": 8400,
+   "items": [
+    3053,
+    3078,
+    null,
+    3111,
+    1054,
+    1043
+   ],
+   "trinketId": 3340,
+   "kills": 6,
+   "deaths": 4,
+   "assists": 3,
+   "cs": 198,
+   "csPerMinute": 8,
+   "killParticipation": 47,
+   "laneScore": 65,
+   "largestMultiKill": 1,
+   "opScore": {
+    "score": 4.41,
+    "rank": 6,
+    "isMaxInTeam": true,
+    "keyword": "DOWNFALL"
+   },
+   "opponent": {
+    "championId": 34,
+    "kills": 4,
+    "deaths": 4,
+    "assists": 10
+   }
+  },
+  {
+   "key": "m_eaDVNbCj8Q3O1Wqg6pUJZ1mBlHtFMf7hUeucxLbb0=:6",
+   "gameId": "m_eaDVNbCj8Q3O1Wqg6pUJZ1mBlHtFMf7hUeucxLbb0=",
+   "createdAt": "2026-12-12T00:21:17+09:00",
+   "createdAtMs": 1797002477000,
+   "region": "kr",
+   "metaVersion": "16.24",
+   "gameLengthSecond": 1685,
+   "result": "LOSE",
+   "pro": {
+    "playerId": 1589,
+    "nickname": "Sw0rd",
+    "realName": null,
+    "isStreamer": false,
+    "registeredPosition": "TOP",
+    "team": null,
+    "esportsPlayerPath": "/players/1920"
+   },
+   "participantId": 6,
+   "puuid": null,
+   "championId": 150,
+   "championLevel": 16,
+   "position": "TOP",
+   "spells": [
+    4,
+    12
+   ],
+   "keystoneId": 8008,
+   "primaryPageId": 8000,
+   "secondaryPageId": 8400,
+   "items": [
+    1120,
+    3071,
+    3078,
+    3053,
+    3111,
+    null
+   ],
+   "trinketId": 3364,
+   "kills": 6,
+   "deaths": 8,
+   "assists": 3,
+   "cs": 231,
+   "csPerMinute": 8.2,
+   "killParticipation": 47,
+   "laneScore": 52,
+   "largestMultiKill": 2,
+   "opScore": {
+    "score": 3.595,
+    "rank": 10,
+    "isMaxInTeam": false,
+    "keyword": "DOWNFALL"
+   },
+   "opponent": {
+    "championId": 113,
+    "kills": 7,
+    "deaths": 6,
+    "assists": 12
+   }
+  },
+  {
+   "key": "m_eaDVNbCj_jpzfnWJA22Tb_2MwCeetr-2n0hRRfrFY=:6",
+   "gameId": "m_eaDVNbCj_jpzfnWJA22Tb_2MwCeetr-2n0hRRfrFY=",
+   "createdAt": "2026-12-12T00:00:41+09:00",
+   "createdAtMs": 1797001241000,
+   "region": "kr",
+   "metaVersion": "16.24",
+   "gameLengthSecond": 1613,
+   "result": "LOSE",
+   "pro": {
+    "playerId": 6325,
+    "nickname": "1Jiang",
+    "realName": null,
+    "isStreamer": false,
+    "registeredPosition": "TOP",
+    "team": {
+     "id": 708,
+     "name": "CTBC Flying Oyster"
+    },
+    "esportsPlayerPath": null
+   },
+   "participantId": 6,
+   "puuid": null,
+   "championId": 150,
+   "championLevel": 15,
+   "position": "TOP",
+   "spells": [
+    4,
+    12
+   ],
+   "keystoneId": 8021,
+   "primaryPageId": 8000,
+   "secondaryPageId": 8400,
+   "items": [
+    3078,
+    3071,
+    3047,
+    null,
+    null,
+    null
+   ],
+   "trinketId": 3340,
+   "kills": 0,
+   "deaths": 7,
+   "assists": 2,
+   "cs": 218,
+   "csPerMinute": 8.1,
+   "killParticipation": 8,
+   "laneScore": 47,
+   "largestMultiKill": 0,
+   "opScore": {
+    "score": 1.258,
+    "rank": 10,
+    "isMaxInTeam": false,
+    "keyword": "STRUGGLE"
+   },
+   "opponent": {
+    "championId": 24,
+    "kills": 4,
+    "deaths": 3,
+    "assists": 2
+   }
+  }
+ ],
+ "meta": {
+  "champions": {
+   "34": {
+    "key": "Anivia",
+    "name": "Anivia",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/champion/Anivia.png"
+   },
+   "80": {
+    "key": "Pantheon",
+    "name": "Pantheon",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/champion/Pantheon.png"
+   },
+   "113": {
+    "key": "Sejuani",
+    "name": "Sejuani",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/champion/Sejuani.png"
+   },
+   "150": {
+    "key": "Gnar",
+    "name": "Gnar",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/champion/Gnar.png"
+   },
+   "24": {
+    "key": "Jax",
+    "name": "Jax",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/champion/Jax.png"
+   },
+   "799": {
+    "key": "Ambessa",
+    "name": "Ambessa",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/champion/Ambessa.png"
+   }
+  },
+  "items": {
+   "1028": {
+    "name": "Ruby Crystal",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/item/1028.png",
+    "depth": 0,
+    "fromItems": [],
+    "intoItems": [
+     3742,
+     1011,
+     3068,
+     2021,
+     323222,
+     323075,
+     326617,
+     323107,
+     3012,
+     3147,
+     3067,
+     3211,
+     2502,
+     322526,
+     2526,
+     3023,
+     3044,
+     3053,
+     3066,
+     3075,
+     3152,
+     3161,
+     3801,
+     3803,
+     4401,
+     4635,
+     6035,
+     6660,
+     6662
+    ]
+   },
+   "3078": {
+    "name": "Trinity Force",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/item/3078.png",
+    "depth": 3,
+    "fromItems": [
+     3057,
+     3044,
+     3051
+    ],
+    "intoItems": []
+   },
+   "3082": {
+    "name": "Warden's Mail",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/item/3082.png",
+    "depth": 2,
+    "fromItems": [
+     1029,
+     1029
+    ],
+    "intoItems": [
+     323110,
+     3110,
+     3143
+    ]
+   },
+   "3340": {
+    "name": "Stealth Ward",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/item/3340.png",
+    "depth": 0,
+    "fromItems": [],
+    "intoItems": []
+   },
+   "3091": {
+    "name": "Wit's End",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/item/3091.png",
+    "depth": 3,
+    "fromItems": [
+     1043,
+     1057,
+     1043
+    ],
+    "intoItems": []
+   },
+   "1043": {
+    "name": "Recurve Bow",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/item/1043.png",
+    "depth": 2,
+    "fromItems": [
+     1042
+    ],
+    "intoItems": [
+     3302,
+     3153,
+     3115,
+     6672,
+     3091,
+     3124
+    ]
+   },
+   "1054": {
+    "name": "Doran's Shield",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/item/1054.png",
+    "depth": 0,
+    "fromItems": [],
+    "intoItems": []
+   },
+   "1055": {
+    "name": "Doran's Blade",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/item/1055.png",
+    "depth": 0,
+    "fromItems": [],
+    "intoItems": []
+   },
+   "1120": {
+    "name": "Doran's Helm",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/item/1120.png",
+    "depth": 0,
+    "fromItems": [],
+    "intoItems": []
+   },
+   "1057": {
+    "name": "Negatron Cloak",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/item/1057.png",
+    "depth": 2,
+    "fromItems": [
+     1033
+    ],
+    "intoItems": [
+     2504,
+     8020,
+     328020,
+     3091,
+     6665,
+     4401
+    ]
+   },
+   "3363": {
+    "name": "Farsight Alteration",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/item/3363.png",
+    "depth": 0,
+    "fromItems": [],
+    "intoItems": []
+   },
+   "3364": {
+    "name": "Oracle Lens",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/item/3364.png",
+    "depth": 0,
+    "fromItems": [],
+    "intoItems": []
+   },
+   "3047": {
+    "name": "Plated Steelcaps",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/item/3047.png",
+    "depth": 2,
+    "fromItems": [
+     1001,
+     1029
+    ],
+    "intoItems": [
+     3174
+    ]
+   },
+   "3111": {
+    "name": "Mercury's Treads",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/item/3111.png",
+    "depth": 2,
+    "fromItems": [
+     1001,
+     1033
+    ],
+    "intoItems": [
+     3173
+    ]
+   },
+   "3053": {
+    "name": "Sterak's Gage",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/item/3053.png",
+    "depth": 3,
+    "fromItems": [
+     1037,
+     2021,
+     1028
+    ],
+    "intoItems": []
+   },
+   "3071": {
+    "name": "Black Cleaver",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/item/3071.png",
+    "depth": 3,
+    "fromItems": [
+     3044,
+     3067,
+     1037
+    ],
+    "intoItems": []
+   }
+  },
+  "spells": {
+   "12": {
+    "name": "Teleport",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/spell/SummonerTeleport.png"
+   },
+   "4": {
+    "name": "Flash",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/spell/SummonerFlash.png"
+   }
+  },
+  "runes": {
+   "8008": {
+    "name": "Lethal Tempo",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/perk/8008.png",
+    "pageId": 8000,
+    "slot": 0,
+    "sequence": 1
+   },
+   "8021": {
+    "name": "Fleet Footwork",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/perk/8021.png",
+    "pageId": 8000,
+    "slot": 0,
+    "sequence": 2
+   }
+  },
+  "runePages": {
+   "8000": {
+    "name": "Precision",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/perkStyle/8000.png"
+   },
+   "8400": {
+    "name": "Resolve",
+    "imageUrl": "https://opgg-static.akamaized.net/meta/images/lol/16.24.1/perkStyle/8400.png"
+   }
+  }
+ },
+ "nextCursor": "WyIyMDI2LTEyLTEwIDIwOjI0OjMwIiw4NDk2MTQ3OTcxLDg4NTc0MDYxXQ",
+ "hasMore": true
+}

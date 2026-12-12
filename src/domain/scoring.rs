@@ -5,6 +5,9 @@ use super::config::{ComfortConfig, RoleWeights};
 
 pub const LANES: &[&str] = &["top", "jungle", "middle", "bottom", "support"];
 
+pub const TIER_MASTER: &str = "master_plus";
+pub const TIER_BLENDED: &str = "blended";
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct Pair {
     pub wr: f64,
@@ -227,6 +230,21 @@ pub struct Blind {
     pub synergy: f64,
     pub comfort: f64,
     pub known_tail: f64,
+    /// The pros' blind-pick record for this champion, already counted in `score` and `value`.
+    pub pro: Option<ProBlindSignal>,
+}
+
+/// How the pros fared picking a champion before their lane opponent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProBlindSignal {
+    /// Shrunk blind win rate over 50, in percentage points.
+    pub delta: f64,
+    /// `delta` times the configured weight: what it adds to the blind score.
+    pub value: f64,
+    /// Weighted share (0-1) of the champion's pro picks made in the first pick phase.
+    pub first_round: f64,
+    /// Raw games picked blind.
+    pub n: u32,
 }
 
 pub fn blind_safety(
@@ -298,6 +316,7 @@ pub fn blind_safety(
         synergy: 0.0,
         comfort: 0.0,
         known_tail: known,
+        pro: None,
     })
 }
 
@@ -320,6 +339,7 @@ pub fn rank_blind(
     opponents: &HashMap<i32, f64>,
     k: f64,
     cfg: &BlindConfig,
+    pro: &HashMap<i32, ProBlindSignal>,
 ) -> Vec<Blind> {
     let pass1: Vec<Blind> = items
         .iter()
@@ -330,6 +350,13 @@ pub fn rank_blind(
         .iter()
         .filter_map(|&(s, base)| blind_safety(s, lane, opponents, k, base, cfg, 3, prior))
         .collect();
+    for b in &mut pass2 {
+        if let Some(&p) = pro.get(&b.champion_id) {
+            b.value += p.value;
+            b.score += p.value;
+            b.pro = Some(p);
+        }
+    }
     pass2.sort_by(|a, b| b.score.total_cmp(&a.score));
     pass2
 }
@@ -747,6 +774,25 @@ mod tests {
         let blind = blind_safety(&s, "support", &opponents, 500.0, 0.0, &BlindConfig::default(), 3, -3.0).unwrap();
         assert_eq!(blind.coverage, 0.5);
         assert!((blind.tail - (-2.3)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pro_blind_signal_reorders_the_blind_ranking() {
+        let (a, b) = (stats(1, 52.0, 10000), stats(2, 52.0, 10000));
+        let items: Vec<(&ChampStats, f64)> = vec![(&a, 0.3), (&b, 0.0)];
+        let opponents = HashMap::from([(9, 10.0)]);
+        let cfg = BlindConfig::default();
+        let none = rank_blind(&items, "support", &opponents, 500.0, &cfg, &HashMap::new());
+        assert_eq!(none.iter().map(|x| x.champion_id).collect::<Vec<_>>(), vec![1, 2]);
+        assert!(none.iter().all(|x| x.pro.is_none()));
+
+        let sig = ProBlindSignal { delta: 4.0, value: 1.0, first_round: 0.3, n: 20 };
+        let with = rank_blind(&items, "support", &opponents, 500.0, &cfg, &HashMap::from([(2, sig)]));
+        assert_eq!(with.iter().map(|x| x.champion_id).collect::<Vec<_>>(), vec![2, 1]);
+        let (lifted, base) = (&with[0], &none[1]);
+        assert!((lifted.score - base.score - 1.0).abs() < 1e-9);
+        assert!((lifted.value - base.value - 1.0).abs() < 1e-9);
+        assert_eq!(lifted.pro, Some(sig));
     }
 
     #[test]

@@ -5,7 +5,7 @@ mod imp {
     use std::os::windows::ffi::OsStrExt;
     use std::sync::Mutex;
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MonitorFromRect};
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect, MonitorFromWindow};
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, RegCloseKey};
     use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SetEvent, WaitForSingleObject};
     use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI, SetProcessDpiAwarenessContext};
@@ -28,8 +28,6 @@ mod imp {
     pub const GAME_CLASS: &str = "RiotWindowClass";
     pub const GAME_TITLE: &str = "League of Legends (TM) Client";
     pub const GAME_TITLE_PREFIX: &str = "League of Legends";
-    pub const INGAME_REF_HEIGHT: f32 = 1080.0;
-    pub const INGAME_BASE: f32 = 620.0;
     pub const ASPECT: f64 = 16.0 / 9.0;
     pub const MIN_PAGE_WIDTH: i32 = 640;
     pub const MIN_PAGE_HEIGHT: i32 = 360;
@@ -228,6 +226,23 @@ mod imp {
         }
     }
 
+    pub fn monitor_rect(hwnd: isize) -> Rect {
+        unsafe {
+            let monitor = MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONEAREST);
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(monitor, &mut info) == 0 {
+                return primary_work_area();
+            }
+            Rect {
+                left: info.rcMonitor.left,
+                top: info.rcMonitor.top,
+                right: info.rcMonitor.right,
+                bottom: info.rcMonitor.bottom,
+            }
+        }
+    }
+
     pub fn on_screen(r: Rect) -> bool {
         if r.width() <= 0 || r.height() <= 0 {
             return false;
@@ -270,20 +285,6 @@ mod imp {
             .max(MIN_PAGE_WIDTH as f32);
         let h = w / aspect;
         (w, h)
-    }
-
-    pub fn place_ingame(game: Rect, size: f32) -> Placement {
-        let scale = (game.height() as f32 / INGAME_REF_HEIGHT) * size;
-        let width = (INGAME_BASE * scale).round().max(200.0) as i32;
-        let top = game.top + (game.height() as f32 * 0.13).round() as i32;
-        let height = (game.height() as f32 * 0.56).round() as i32;
-        Placement {
-            x: game.right - width - (4.0 * scale).round() as i32,
-            y: top,
-            width,
-            height,
-            scale,
-        }
     }
 
     pub fn dpi_scale(p: Placement) -> f32 {
@@ -617,6 +618,7 @@ mod imp {
     pub fn is_normal(_: isize) -> bool { false }
     pub fn window_rect(_: isize) -> Rect { Rect { left: 0, top: 0, right: 1280, bottom: 720 } }
     pub fn primary_work_area() -> Rect { Rect { left: 0, top: 0, right: 1920, bottom: 1080 } }
+    pub fn monitor_rect(_: isize) -> Rect { primary_work_area() }
     pub const MIN_PAGE_WIDTH: i32 = 640;
     pub const MIN_PAGE_HEIGHT: i32 = 360;
     pub const PAGE_SIZE: (i32, i32) = (1280, 720);
@@ -636,7 +638,6 @@ mod imp {
             .max(MIN_PAGE_WIDTH as f32);
         (w, w / aspect)
     }
-    pub fn place_ingame(_: Rect, _: f32) -> Placement { Placement { x: 0, y: 0, width: 620, height: 600, scale: 1.0 } }
     pub fn dpi_scale(_: Placement) -> f32 { 1.0 }
     pub fn set_no_activate(_: isize, _: bool) {}
     pub fn show_window(_: isize, _: bool) {}
@@ -654,9 +655,51 @@ mod imp {
 #[cfg(not(windows))]
 pub use imp::*;
 
+/// Intersect the game window with its display. An invalid game rect falls back to the display.
+pub fn displayed_game_rect(game: Rect, monitor: Rect) -> Rect {
+    let visible = Rect {
+        left: game.left.max(monitor.left),
+        top: game.top.max(monitor.top),
+        right: game.right.min(monitor.right),
+        bottom: game.bottom.min(monitor.bottom),
+    };
+    if visible.width() > 0 && visible.height() > 0 { visible } else { monitor }
+}
+
+pub fn place_ingame(game: Rect, size: f32) -> Placement {
+    let size = if size.is_finite() && size > 0.0 { size } else { 1.0 };
+    let scale = (game.width() as f32 / 1920.0).min(game.height() as f32 / 1080.0) * size;
+    let inset = (4.0 * scale).round().min(game.width() as f32 * 0.05) as i32;
+    let width = ((620.0 * scale).round().max(200.0) as i32).min(game.width() - inset);
+    Placement {
+        x: game.right - width - inset,
+        y: game.top + (game.height() as f32 * 0.13).round() as i32,
+        width,
+        height: (game.height() as f32 * 0.56).round() as i32,
+        scale,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ingame_placement_uses_the_visible_game_width_and_height() {
+        let monitor = Rect { left: -3840, top: 0, right: 0, bottom: 2160 };
+        let fullscreen = place_ingame(displayed_game_rect(monitor, monitor), 1.0);
+        assert_eq!(fullscreen.scale, 2.0);
+        assert_eq!(fullscreen.width, 1240);
+
+        let tall_window = Rect { left: -1280, top: 0, right: 0, bottom: 1440 };
+        let windowed = place_ingame(displayed_game_rect(tall_window, monitor), 1.0);
+        assert!((windowed.scale - 2.0 / 3.0).abs() < 0.001);
+
+        let spanning = Rect { right: 500, ..monitor };
+        assert_eq!(displayed_game_rect(spanning, monitor), monitor);
+        let small = Rect { bottom: 1080, ..monitor };
+        assert_eq!(place_ingame(small, 1.25).scale, 1.25);
+    }
 
     #[test]
     fn rejects_tiny_saved_panel_rect() {

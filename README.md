@@ -17,10 +17,24 @@ Draft recommendations and matchup-specific builds for League of Legends on Windo
 Recommendations use:
 
 - **Master+ Lolalytics data** for champion strength, matchups, synergies, and builds.
+- **Professional play**, optional: pro games are blended into the Master+ numbers (see [Pro data](#pro-data)).
 - **Your current draft** for picks and bans that fit your team and account for the opponents you know.
 - **Your champion masteries and recent match history** to factor your experience into pick rankings.
 
 ![Champ select with Details on: your best picks top to bottom, every matchup and synergy beside them](docs/views/details.png)
+
+## Testimonials
+
+<img src="docs/testimonials/theeos-discord.png" width="700" alt="Theeos on Discord praises Draftly's draft recommendations and built-in builds for everyday players">
+
+<img src="docs/testimonials/bai-hu-x.png" width="700" alt="Bai Hu on X says Draftly helped them find winning picks in champ select">
+
+<details>
+<summary>Ranked Solo/Duo match history</summary>
+
+<img src="docs/testimonials/ranked-match-history.png" width="602" alt="Ranked Solo/Duo match history showing ten wins across thirteen games">
+
+</details>
 
 ## Install
 
@@ -78,6 +92,24 @@ experience, with each row adding up to its score. In the blind-safe ranking, Det
 average matchup with the worst matchups that make up 15% of opponent picks. The app remembers the
 toggle.
 
+When the pros have played your lane, two things from the GRID pro data (see [Pro data](#pro-data)) show
+up here:
+
+- **Pro counter-pick answers.** Once your lane opponent is picked and before you lock in, a strip above
+  the picks reads "Pros answer *champion* with:" and lists up to five champions the opposing laner picked
+  in response, most played first. Each shows its share of the answers, its win rate and the raw games
+  (`n`). The win rate is pulled toward 50% by `n / (n + 10)`, so one lucky game does not read as 100%;
+  hover for the unshrunk figure. An answer with fewer than 3 games is dimmed. A pick that makes up at
+  least 10% of the answers with at least 3 games also gets a **Pro answer** tag in the list. This
+  never changes the scores.
+- **Pro blind-pick safety.** In the blind-safe ranking, how pros fared when they picked a champion
+  before their lane opponent moves its score by `blind_weight * (blind win rate - 50) * g / (g + blind_k)`,
+  `g` being the recency-weighted blind games. The default `blind_weight` of 0.25 turns a well-sampled
+  +5 point blind win rate into about +1 score point. With Details on, the pick shows
+  "Pro blind: +1.2 (first-round 34%, n=41)" under its name: the score contribution, the share of its
+  pro picks made in the first pick phase, and the raw blind games. Picks without pro blind games are
+  unchanged. Set both under `[pro]`.
+
 #### Build
 
 <img src="docs/views/build.png" alt="Build: rune page, spells, skills and items with their edge vs your lane">
@@ -85,6 +117,16 @@ toggle.
 After lock-in, see runes, summoner spells, skill order, and items. Each option's Δ shows how much
 better it performs against this draft than usual, in win-rate points adjusted for sample size. Hover
 an option for details. Hover **+N more** to see additional items for a slot.
+
+##### Pro games
+
+Switch the Build tab to **Pro games** to see recent solo-queue games of professional players on your
+champion in your role, from op.gg. A summary of the loaded games (keystone, core items and more) sits
+above the list of games. Turn on the **vs opponent** filter to keep only games against your lane
+opponent's champion (it needs a known opponent), expand a game for its runes, spells, final items,
+KDA, CS and lane opponent, and use **Load more** for older games. **Open on op.gg** jumps to the full
+page. The same panel is in the in-game overlay. Choose the region with `probuilds_region` (`kr`,
+`euw` or `na`; `kr` by default).
 
 ### In game
 
@@ -124,6 +166,35 @@ scores. Drafts saved before a review existed are rebuilt from the saved draft wi
 and marked **rebuilt**. History follows the account you're logged into, so an alt's drafts never
 mix with your main's.
 
+## Pro data
+
+The app has one tier, **All**: Master+ (Lolalytics) with professional play blended in. Every
+blended value (win rate, matchup, synergy, pick rate) moves from its Master+ value toward the pro
+value by `share * g / (g + k)` of the gap, where `g` is the pro games behind that value, `share` is
+0.25 and `k` is 10 (recency-weighted pro games): a handful of pro games barely moves anything and a deep sample closes at most a
+quarter of the gap. Picks, bans, the blind-pick explorer and the draft estimate use the blend;
+builds always come from Master+ and say so.
+
+The blend needs an aggregate built from the GRID LoL snapshot. The snapshot is licensed
+hackathon data, so it is not shipped and nothing derived from it is committed:
+
+```powershell
+pip install zstandard
+git clone --filter=blob:none --no-checkout https://github.com/cloud9esports/stl-hackathon-2026-grid-starter ../stl-hackathon-2026-grid-starter
+git -C ../stl-hackathon-2026-grid-starter sparse-checkout set lol meta
+git -C ../stl-hackathon-2026-grid-starter checkout
+python scripts/pro_aggregate.py        # writes %LOCALAPPDATA%\league-analysis\pro\competitive.json
+```
+
+The script takes the last 90 days ending at the newest game (`--days`), every league, infers each
+player's role from positions and minion kills, and drops a game it cannot resolve. Point
+`STL_DATA_DIR` or `--data-dir` at a snapshot stored elsewhere. Without the file the app uses
+Master+ alone.
+
+The same aggregate feeds the pro counter-pick answers and the pro blind-pick safety described under
+[Picks](#picks). The GRID data is licensed for local use only: the app never ships it, uploads it or
+includes it in the installer, and the aggregate stays on your machine.
+
 ## Settings
 
 <img src="docs/views/settings.png" width="480" alt="Settings in the plum and lavender theme">
@@ -144,6 +215,8 @@ app stores settings and advanced options in `%LOCALAPPDATA%\league-analysis\conf
 | `build_min_games` | 20 | Ignore an enemy's Δ for an option below this many games. |
 | `ingame_scale` | 1.0 | Overlay size multiplier, on top of scaling with game resolution. |
 | `[odds]` | | Draft win estimate weights. |
+| `[pro]` | | Pro data blend: `path` to the aggregate (empty = the default location), `share` (0.25: most of the Master+/pro gap pro data can close), `k` (10: blend shrinkage, recency-weighted pro games at which half of `share` is reached), `blind_weight` (0.25: score points per point of pro blind win rate over 50%; 0 = off), `blind_k` (10: blind games at which that win rate has moved half way). |
+| `probuilds_region` | kr | Region (`kr`, `euw` or `na`) of the pro-player games on the Build tab and in the in-game overlay. |
 | `record_games` | false | Save raw in-game data to one `.jsonl` per game in `recordings\` every `record_every` seconds (15 by default). |
 
 ## How picks are scored
@@ -167,7 +240,7 @@ your games are weighted 0.5^(age / half_life), half_life = 90 days
 
 - **Δ** is the normalized Lolalytics delta. It measures how much better `c` does with or against
   another champion than their individual win rates predict.
-- **wr, games, avg_wr** use Master+ data for your role over the last 14 days.
+- **wr, games, avg_wr** use Master+ data for your role over the last 14 days, pulled toward the pro values as described in [Pro data](#pro-data).
 
 | Lane weight | your lane | duo lane (bot/sup) | jungle | other |
 |---|---|---|---|---|

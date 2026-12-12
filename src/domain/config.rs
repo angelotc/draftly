@@ -7,6 +7,7 @@ use toml_edit::{DocumentMut, Item, Table, Value};
 use tracing::warn;
 
 use super::hotkey::Hotkey;
+use super::pro::Blend;
 use super::scoring::{BlindConfig, LANES, OddsConfig};
 
 pub const DEFAULT_LOCKFILE: &str = r"C:\Riot Games\League of Legends\lockfile";
@@ -256,11 +257,55 @@ impl Default for HotkeysConfig {
     }
 }
 
+/// Pro (GRID) data blended into the Master+ numbers.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ProConfig {
+    /// The aggregate `scripts/pro_aggregate.py` writes; empty = `%LOCALAPPDATA%\league-analysis\pro\competitive.json`.
+    pub path: String,
+    /// Largest share of the Master+/pro gap the blend can close, reached with unlimited pro games.
+    pub share: f64,
+    /// Blend shrinkage constant: a value moves by `share * g / (g + k)` of the gap, `g` being the
+    /// pro games behind it.
+    pub k: f64,
+    /// Score points per percentage point of pro blind-pick win rate over 50% (shrunk by
+    /// `blind_k`). The blind score is in win-rate points; 0 ignores the pros' blind picks.
+    pub blind_weight: f64,
+    /// Blind games at which a champion's pro blind win rate has moved half way from 50%.
+    pub blind_k: f64,
+}
+
+impl Default for ProConfig {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            share: 0.25,
+            k: 10.0,
+            blind_weight: 0.25,
+            blind_k: 10.0,
+        }
+    }
+}
+
+impl ProConfig {
+    pub fn blend(&self) -> Blend {
+        Blend { share: self.share, k: self.k }
+    }
+
+    pub fn resolve_path(&self) -> PathBuf {
+        let p = self.path.trim();
+        if p.is_empty() {
+            data_dir().join("pro").join("competitive.json")
+        } else {
+            PathBuf::from(p)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
     pub min_pick_rate: f64,
-    pub tier: String,
     pub days: u32,
     pub queue: String,
     pub region: String,
@@ -284,15 +329,17 @@ pub struct Config {
     pub record_games: bool,
     pub record_every: f64,
     pub opgg: bool,
+    /// Region of the pro games shown for your champion (kr, euw or na).
+    pub probuilds_region: String,
     pub stream: StreamConfig,
     pub hotkeys: HotkeysConfig,
+    pub pro: ProConfig,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             min_pick_rate: 1.0,
-            tier: "master_plus".to_string(),
             days: 14,
             queue: "ranked".to_string(),
             region: "all".to_string(),
@@ -316,13 +363,16 @@ impl Default for Config {
             record_games: false,
             record_every: 15.0,
             opgg: true,
+            probuilds_region: crate::domain::probuilds::DEFAULT_REGION.to_string(),
             stream: StreamConfig::default(),
             hotkeys: HotkeysConfig::default(),
+            pro: ProConfig::default(),
         }
     }
 }
 
 impl Config {
+
     /// The show/hide combo; an unparseable value falls back to the default.
     pub fn hotkey(&self) -> Hotkey {
         Hotkey::parse(&self.hotkeys.toggle).unwrap_or(Hotkey::DEFAULT)
@@ -490,7 +540,6 @@ pub fn save_settings_form(values: &SettingsValues, path: &Path) -> Result<HashMa
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct UiSettings {
-    pub tier: Option<String>,
     pub window_rect: Option<[i32; 4]>,
     pub detailed_rows: bool,
     /// Last logged-in League account (puuid), so history stays scoped while the client is closed.
@@ -743,4 +792,13 @@ mod tests {
         v.toggle = "x".into();
         assert!(v.validate().contains_key("toggle"));
     }
+
+    #[test]
+    fn old_config_and_settings_keys_are_ignored() {
+        let cfg: Config = toml::from_str("tier = \"competitive\"\n[pro]\nweight = 10.0\nk = 100.0").unwrap();
+        assert_eq!((cfg.pro.share, cfg.pro.k), (0.25, 100.0));
+        let ui: UiSettings = serde_json::from_str(r#"{"tier":"blended","detailed_rows":true}"#).unwrap();
+        assert!(ui.detailed_rows);
+    }
+
 }

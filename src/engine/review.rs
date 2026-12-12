@@ -228,6 +228,7 @@ mod tests {
             synergy,
             comfort,
             known_tail: 0.0,
+            pro: None,
         };
         let ev = evaluation(recs, vec![blind(2, 2.0, 0.1, 0.0), blind(1, 1.5, 0.3, 0.5)]);
         let r = build_review(&ev, &HashMap::new(), 1, "master_plus", SOURCE_REPLAYED);

@@ -86,7 +86,7 @@ pub fn role_report(
         .filter(|(_, s)| s.matchups.get(role).is_some_and(|pairs| pairs.values().any(|p| p.games > 0)))
         .map(|(&cid, s)| (s, base.get(&cid).copied().unwrap_or(0.0)))
         .collect();
-    let ranked = rank_blind(&items, role, pool_pr, k, blind_cfg);
+    let ranked = rank_blind(&items, role, pool_pr, k, blind_cfg, &HashMap::new());
     ranked
         .into_iter()
         .map(|b| {

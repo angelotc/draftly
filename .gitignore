@@ -8,3 +8,12 @@ dist/
 *.pyc
 .env
 target/
+# Sky's The Limit 2026 hackathon data: licensed, must not be committed
+stl-hackathon-2026-grid-starter/
+*.zst
+*.jsonl
+*.parquet
+*.sqlite
+*.duckdb
+# Aggregate derived from it (scripts/pro_aggregate.py --out into the repo)
+competitive.json

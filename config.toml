@@ -4,7 +4,6 @@
 # lolalytics' tier list for that role with at least `min_pick_rate` % pick rate (Master+, 14 days),
 # narrowed to the champions you own.
 min_pick_rate = 1.0
-tier = "master_plus"
 # Rolling window in days (not a specific patch)
 days = 14
 queue = "ranked"
@@ -19,6 +18,8 @@ top_n = 8
 picks_shown = 5
 # In-game panel size. It already grows with the game's resolution; raise this to make it bigger.
 ingame_scale = 1.0
+# Region of the pro-player games shown after you lock in (kr, euw or na).
+probuilds_region = "kr"
 lockfile = 'C:\Riot Games\League of Legends\lockfile'
 
 # Weights default per role: your lane opponent counts most, bot/support also weigh the enemy
@@ -69,3 +70,23 @@ auto_copy_link = false
 # Works from any window; the keystroke is not swallowed.
 [hotkeys]
 toggle = "ctrl+shift+l"
+
+# Pro (GRID) data blended into the Master+ numbers. scripts/pro_aggregate.py writes the file;
+# an empty path means %LOCALAPPDATA%\league-analysis\pro\competitive.json. Without the file the
+# app uses Master+ alone.
+# Every blended value (win rate, matchup, synergy, pick rate) moves from its Master+ value toward
+# the pro value by  share * g / (g + k)  of the gap, g being the pro games behind that value.
+[pro]
+path = ""
+# Most of the Master+/pro gap pro data can close (reached with unlimited pro games): 0 = Master+
+# only, 0.25 = a quarter of the way to the pro value.
+share = 0.25
+# Blend shrinkage constant: recency-weighted pro games at which a value has moved half of `share`. Raise it to
+# trust small pro samples less.
+k = 10.0
+# Pro blind-pick safety: a champion's win rate when the pros picked it before their lane opponent,
+# minus 50 and shrunk by  g / (g + blind_k)  (g = weighted blind games), is added to its blind score
+# times blind_weight. The blind score is in win-rate points, so 0.25 turns a well-sampled +5 point
+# pro blind win rate into about +1. 0 = ignore pro blind picks.
+blind_weight = 0.25
+blind_k = 10.0

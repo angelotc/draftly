@@ -107,11 +107,12 @@ fn render_build_header(ui: &mut Ui, d: &BuildView, left_w: f32, imgs: &mut Image
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.label(strong(&d.champ.name).size(21.0).color(TEXT));
-                ui.label(
-                    RichText::new(format!("{:.1}% win · {} games", d.wr, fmt_games_short(d.games)))
-                        .size(11.0)
-                        .color(MUTED),
-                );
+                let mut record = format!("{:.1}% win · {} games", d.wr, fmt_games_short(d.games));
+                if !d.source.is_empty() {
+                    record.push_str(" · ");
+                    record.push_str(&d.source);
+                }
+                ui.label(RichText::new(record).size(11.0).color(MUTED));
                 if !d.opponents.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;

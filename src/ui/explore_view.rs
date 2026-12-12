@@ -582,7 +582,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut st = ExploreUiState { started: true, loading: true, ..Default::default() };
         let report = |role: &str| ExploreReportView {
-            role: role.into(), tier: "master_plus".into(), tier_label: "Master+".into(), days: 14, champs: vec![],
+            role: role.into(), tier: "master_plus".into(), tier_label: "Master+".into(), window: "last 14 days".into(), champs: vec![],
         };
         st.tx.send(("top".into(), "master_plus".into(), Ok(report("top")))).unwrap();
         st.tx.send(("support".into(), "diamond_plus".into(), Err("old request".into()))).unwrap();

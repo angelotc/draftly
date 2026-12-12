@@ -7,5 +7,7 @@ pub mod live;
 pub mod lolalytics;
 pub mod opgg;
 pub mod players;
+pub mod pro;
+pub mod probuilds;
 pub mod store;
 pub mod stream;

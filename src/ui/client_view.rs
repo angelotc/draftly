@@ -5,12 +5,13 @@ use std::time::{Duration, Instant};
 use crate::domain::config::{load_ui_settings, save_ui_settings};
 use crate::domain::scoring::LANES;
 use crate::engine::controller::Controller;
-use crate::engine::views::{AllySlotView, ClientScreen, EnemySlotView, OddsView, PicksView, TIERS};
+use crate::engine::views::{AllySlotView, ClientScreen, EnemySlotView, OddsView, PicksView};
 
 use crate::images::ImageCache;
 use crate::ui::bans_view::render_bans;
 use crate::ui::build_view::{BuildUiState, render_build};
 use crate::ui::explore_view::{ExploreUiState, render_explore};
+use crate::ui::probuilds_view::{pro_switch, render_probuilds};
 use crate::ui::picks_view::{PicksUiState, render_best_picks, render_blind_picks};
 use crate::ui::review_view::{IdleView, ReviewUiState, idle_toggle, render_review};
 use crate::ui::theme::{ACCENT, AD, ALLY, ALLY_TEXT, AP, BG, BG2, CORAL, DIM, ENEMY, ENEMY_TEXT, LINE2, MUTED, NEG, PANEL, POS, RAISED, TEXT, fmt_signed, short_lane, strong};
@@ -40,6 +41,8 @@ pub struct ClientUiState {
     pub last_auto_copied_url: Option<String>,
     pub picks: PicksUiState,
     pub build: BuildUiState,
+    /// The Build tab shows the pro games instead of the usual build.
+    pub build_pro: bool,
     pub explore: ExploreUiState,
     pub idle_view: IdleView,
     pub review: ReviewUiState,
@@ -56,6 +59,7 @@ impl Default for ClientUiState {
             last_auto_copied_url: None,
             picks: PicksUiState::new(load_ui_settings().detailed_rows),
             build: BuildUiState::default(),
+            build_pro: false,
             explore: ExploreUiState::default(),
             idle_view: IdleView::default(),
             review: ReviewUiState::default(),
@@ -140,7 +144,7 @@ pub fn render_client(
                 if !s.header.tier.is_empty() {
                     parts.push(s.header.tier.clone());
                 }
-                parts.push(format!("last {} days", s.header.days));
+                parts.push(s.header.window.clone());
                 ui.label(RichText::new(parts.join(" · ")).size(11.5).color(MUTED));
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -217,19 +221,6 @@ pub fn render_client(
                     } else {
                         st.copied_until = None;
                         st.last_auto_copied_url = None;
-                    }
-
-                    if TIERS.len() > 1 {
-                        for &(tid, label) in TIERS {
-                            let on = s.header.tier_id == tid;
-                            if ui.selectable_label(on, label).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
-                                let ctl_c = Arc::clone(ctl);
-                                let t = tid.to_string();
-                                tokio::spawn(async move {
-                                    ctl_c.set_tier(&t).await;
-                                });
-                            }
-                        }
                     }
                 });
             });
@@ -395,7 +386,18 @@ pub fn render_client(
                         }
                         DraftTab::Build => {
                             if let Some(b) = &s.build {
-                                render_build(ui, b, &mut st.build, imgs);
+                                if let Some(t) = &s.pro {
+                                    pro_switch(ui, &mut st.build_pro, "Build");
+                                    ui.add_space(4.0);
+                                    if st.build_pro {
+                                        render_probuilds(ui, &ctl.probuilds, t, imgs);
+                                    } else {
+                                        render_build(ui, b, &mut st.build, imgs);
+                                    }
+                                } else {
+                                    st.build_pro = false;
+                                    render_build(ui, b, &mut st.build, imgs);
+                                }
                             }
                         }
                         DraftTab::Explore => render_explore(ui, ctl, &s.header.tier_id, &mut st.explore, imgs),

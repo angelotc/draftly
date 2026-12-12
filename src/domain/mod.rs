@@ -7,6 +7,8 @@ pub mod hotkey;
 pub mod lcu;
 pub mod live;
 pub mod players;
+pub mod pro;
+pub mod probuilds;
 pub mod review;
 pub mod scoring;
 pub mod state;

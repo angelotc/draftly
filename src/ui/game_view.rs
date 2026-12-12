@@ -1,5 +1,8 @@
 use egui::{Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, Ui, Vec2};
 
+use crate::data::probuilds::ProBuilds;
+use crate::ui::probuilds_view::{ingame_pro_active, pro_switch, render_probuilds};
+use std::sync::Arc;
 use crate::engine::views::{GameScreen, IngameBuildView, PartView, PlayerView, TeamView};
 
 use crate::images::ImageCache;
@@ -20,7 +23,104 @@ fn fmt_k(n: i32) -> String {
     }
 }
 
-pub fn render_game_overlay(ui: &mut Ui, g: &GameScreen, imgs: &mut ImageCache, footer_text: &str) {
+pub fn render_game_overlay(
+    ui: &mut Ui,
+    g: &GameScreen,
+    pb: &Arc<ProBuilds>,
+    imgs: &mut ImageCache,
+    footer_text: &str,
+    physical_scale: f32,
+) {
+    with_scaled_game_layout(ui, physical_scale, |ui| render_game_layout(ui, g, pb, imgs, footer_text));
+}
+
+fn with_scaled_game_layout(ui: &mut Ui, physical_scale: f32, render: impl FnOnce(&mut Ui)) {
+    let size = ui.available_size();
+    if size.x <= 0.0 || size.y <= 0.0 {
+        return;
+    }
+    let scale = game_layout_scale(physical_scale, ui.ctx().pixels_per_point(), size);
+    let id = ui.id().with(("game_layout", ui.ctx().viewport_id()));
+    let layer = egui::LayerId::new(ui.layer_id().order, id);
+    let (_, rect) = ui.allocate_space(size);
+    let transform = egui::emath::TSTransform::new(rect.min.to_vec2(), scale);
+    ui.ctx().set_sublayer(ui.layer_id(), layer);
+    ui.ctx().set_transform_layer(layer, transform);
+
+    // Use unscaled layout coordinates and transform both painting and hit testing together.
+    let local_size = size / scale;
+    let local_clip = transform.inverse() * rect.intersect(ui.clip_rect());
+    egui::Area::new(id)
+        .order(layer.order)
+        .fixed_pos(egui::Pos2::ZERO)
+        .default_size(local_size)
+        .constrain(false)
+        .fade_in(false)
+        .sense(Sense::hover())
+        .show(ui.ctx(), |ui| {
+            ui.set_min_size(local_size);
+            ui.set_max_size(local_size);
+            ui.set_clip_rect(local_clip);
+            render(ui);
+        });
+}
+
+fn game_layout_scale(physical_scale: f32, pixels_per_point: f32, size: Vec2) -> f32 {
+    (physical_scale / pixels_per_point)
+        .min(size.x / 560.0)
+        .min(size.y / 280.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ingame_layout_scales_with_resolution_dpi_and_available_space() {
+        let overlay = Vec2::new(1200.0, 1160.0);
+        assert_eq!(game_layout_scale(2.0, 1.0, overlay), 2.0);
+        assert_eq!(game_layout_scale(2.0, 1.5, overlay / 1.5), 2.0 / 1.5);
+        assert_eq!(game_layout_scale(2.0, 1.0, Vec2::new(840.0, 600.0)), 1.5);
+        assert_eq!(game_layout_scale(2.0, 1.0, Vec2::new(1000.0, 280.0)), 1.0);
+    }
+
+    #[test]
+    fn ingame_layout_transforms_hover_and_clip_rects_with_the_widgets() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 650.0));
+        let mut hovered = false;
+        for _ in 0..3 {
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![egui::Event::PointerMoved(egui::pos2(40.0, 70.0))],
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.add_space(25.0);
+                        with_scaled_game_layout(ui, 2.0, |ui| {
+                            let (rect, response) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                            ui.painter().rect_filled(rect, 0.0, POS);
+                            hovered = response.hovered() && ui.rect_contains_pointer(rect);
+                        });
+                    });
+                },
+            );
+            if hovered {
+                assert!(output.shapes.iter().any(|shape| matches!(
+                    &shape.shape,
+                    egui::Shape::Rect(rect) if rect.fill == POS && rect.rect.size() == Vec2::splat(48.0)
+                        && shape.clip_rect.contains_rect(rect.rect)
+                )));
+                break;
+            }
+        }
+        assert!(hovered);
+    }
+}
+
+fn render_game_layout(ui: &mut Ui, g: &GameScreen, pb: &Arc<ProBuilds>, imgs: &mut ImageCache, footer_text: &str) {
     egui::Frame::new()
         .fill(BG)
         .stroke(Stroke::new(1.0, LINE2))
@@ -51,10 +151,22 @@ pub fn render_game_overlay(ui: &mut Ui, g: &GameScreen, imgs: &mut ImageCache, f
                     Vec2::new(build_w, body_h),
                     Layout::top_down(Align::Min),
                     |ui| {
+                        // Build / Pro games switch (the pro games need the champion and role).
+                        let mut pro_on = false;
+                        if g.pro.is_some() {
+                            let mut active = ingame_pro_active(ui, None);
+                            pro_switch(ui, &mut active, "Build");
+                            pro_on = ingame_pro_active(ui, Some(active));
+                        }
+                        if let (true, Some(t)) = (pro_on, &g.pro) {
+                            ui.set_max_height(body_h);
+                            render_probuilds(ui, pb, t, imgs);
+                            return;
+                        }
                         egui::ScrollArea::vertical()
                             .id_salt("ig_build")
                             .auto_shrink([false, false])
-                            .max_height(body_h)
+                            .max_height(ui.available_height())
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
                                 if let Some(b) = &g.build {

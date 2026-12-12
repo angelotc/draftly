@@ -348,6 +348,18 @@ impl eframe::App for CompanionApp {
             }
         }
 
+        let place = self
+            .shared
+            .last_game_place
+            .lock()
+            .unwrap()
+            .unwrap_or_else(|| {
+                win32::place_ingame(
+                    win32::monitor_rect(self.shared.panel_hwnd.load(Ordering::Relaxed)),
+                    self.shared.ctl.config_snapshot().ingame_scale as f32,
+                )
+            });
+
         let mut open_settings = false;
         if self.shared.panel_shown.load(Ordering::Relaxed) {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -364,7 +376,8 @@ impl eframe::App for CompanionApp {
                 } else if let ScreenUpdate::Game(g) = &self.cached_screen {
                     ui.label("For the in-game overlay, set League’s Video → Window Mode to Borderless.");
                     let mut imgs = self.shared.imgs.lock().unwrap();
-                    render_game_overlay(ui, g, &mut imgs, "Hover for details");
+                    let scale = place.scale.max(ui.ctx().pixels_per_point()) * 1.1;
+                    render_game_overlay(ui, g, &self.shared.ctl.probuilds, &mut imgs, "Hover for details", scale);
                 } else {
                     ui.centered_and_justified(|ui| {
                         ui.label(format!(
@@ -398,17 +411,6 @@ impl eframe::App for CompanionApp {
         }
 
         // In-game frameless overlay (always registered as a deferred viewport so it can be shown/hidden without touching ROOT)
-        let place = self
-            .shared
-            .last_game_place
-            .lock()
-            .unwrap()
-            .unwrap_or_else(|| {
-                win32::place_ingame(
-                    win32::primary_work_area(),
-                    self.shared.ctl.config_snapshot().ingame_scale as f32,
-                )
-            });
         let dpi = win32::dpi_scale(place).max(1.0);
         let builder = ViewportBuilder::default()
             .with_title(GAME_TITLE)
@@ -437,11 +439,12 @@ impl eframe::App for CompanionApp {
             }
             let maybe_g = shared_ig.latest_game.lock().unwrap().clone();
             if let Some(g) = maybe_g {
+                let scale = shared_ig.last_game_place.lock().unwrap().unwrap_or(place).scale;
                 let mut imgs = shared_ig.imgs.lock().unwrap();
                 imgs.poll(ctx);
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let footer = format!("{} to hide · Hover for details", domain::hotkey::current());
-                    render_game_overlay(ui, &g, &mut imgs, &footer);
+                    render_game_overlay(ui, &g, &shared_ig.ctl.probuilds, &mut imgs, &footer, scale);
                 });
                 if !shared_ig.screenshot_settings {
                     check_screenshot(ctx, &shared_ig, g.build.is_some() || g.build_note != "Loading build...");
@@ -532,6 +535,7 @@ fn spawn_tracker_and_tray(
 
     std::thread::spawn(move || {
         let mut last_panel_rect: Option<win32::Rect> = None;
+        let mut last_game_area = None;
         let mut last_overlay_vis = false;
         loop {
             std::thread::sleep(Duration::from_millis(250));
@@ -590,25 +594,39 @@ fn spawn_tracker_and_tray(
                         place.y = area.top;
                         place.width = (592.0 * dpi).round() as i32;
                         place.height = (650.0 * dpi).round() as i32;
+                        place.scale = dpi;
                     }
                     (Some(place), true)
                 } else {
                     let game = win32::find_game();
-                    if game == 0 || win32::is_minimized(game) || win32::exclusive_fullscreen() {
-                        (None, false)
+                    let minimized = game == 0 || win32::is_minimized(game);
+                    let area = if !minimized {
+                        let visible = win32::displayed_game_rect(
+                            win32::window_rect(game),
+                            win32::monitor_rect(game),
+                        );
+                        last_game_area = Some(visible);
+                        visible
                     } else {
-                        let front = win32::foreground_root();
-                        let p = win32::place_ingame(win32::window_rect(game), scale);
-                        (Some(p), front == game || (gh != 0 && front == gh))
-                    }
+                        last_game_area.unwrap_or_else(|| {
+                            let panel = shared.panel_hwnd.load(Ordering::Relaxed);
+                            win32::monitor_rect(if game == 0 { panel } else { game })
+                        })
+                    };
+                    let front = win32::foreground_root();
+                    let focused = !minimized
+                        && !win32::exclusive_fullscreen()
+                        && (front == game || (gh != 0 && front == gh));
+                    (Some(win32::place_ingame(area, scale)), focused)
                 }
             } else {
+                last_game_area = None;
                 (None, false)
             };
 
             let vis = want_game && has_data && placement.is_some() && focused;
             shared.game_shown.store(vis, Ordering::Relaxed);
-            if vis && let Some(p) = placement {
+            if let Some(p) = placement {
                 let changed = {
                     let mut lp = shared.last_game_place.lock().unwrap();
                     let changed = *lp != Some(p);
@@ -616,8 +634,13 @@ fn spawn_tracker_and_tray(
                     changed
                 };
                 // SetWindowPos waits for the UI thread, which also reads last_game_place.
-                if changed && gh != 0 {
-                    win32::move_topmost(gh, p);
+                if changed {
+                    if vis && gh != 0 {
+                        win32::move_topmost(gh, p);
+                    }
+                    // The fallback panel also uses the placement's scale in exclusive fullscreen.
+                    shared.wake_root();
+                    shared.wake_ingame();
                 }
             }
             if vis != last_overlay_vis && gh != 0 {

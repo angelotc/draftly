@@ -5,6 +5,7 @@ use crate::domain::builds::{self, BuildOption, RunePage};
 use crate::domain::champions::Champions;
 use crate::domain::ddragon::{Assets, SHARD_ROWS};
 use crate::domain::live::LiveGame;
+use crate::domain::pro::{ProAnswer, ProData, TENTATIVE_N};
 use crate::domain::players::PlayerStats;
 use crate::domain::review::{MODE_BLIND, ReviewOption, ReviewRecord};
 use crate::domain::scoring::{DraftOdds, LANES};
@@ -13,10 +14,17 @@ use crate::data::store::StoredReview;
 
 use super::recommender::{BanEvaluation, BuildEvaluation, Evaluation};
 
-pub const TIERS: &[(&str, &str)] = &[("master_plus", "Master+")];
+/// What the header and the Explore report call the one tier the app serves.
+const TIER_LABEL: &str = "All";
+
 pub const LOW_DATA: f64 = 0.25;
 pub const FLEX: f64 = 10.0;
-pub const SUPPORT_ITEMS: &[i32] = &[3865, 3866, 3867, 3869, 3870, 3871, 3876, 3877];
+const SUPPORT_QUEST_ITEMS: &[i32] = &[3865, 3866, 3867];
+const SUPPORT_UPGRADES: &[i32] = &[3869, 3870, 3871, 3876, 3877];
+
+fn is_support_item(id: i32) -> bool {
+    SUPPORT_QUEST_ITEMS.contains(&id) || SUPPORT_UPGRADES.contains(&id)
+}
 
 pub fn stage_message(stage: Stage) -> &'static str {
     match stage {
@@ -31,7 +39,7 @@ pub fn stage_message(stage: Stage) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ChampRef {
     pub id: i32,
     pub name: String,
@@ -53,7 +61,8 @@ pub struct HeaderView {
     pub role: String,
     pub tier: String,
     pub tier_id: String,
-    pub days: u32,
+    /// The data window behind the tier, e.g. `Master+ last 14 days + 55 pro games 2026`.
+    pub window: String,
 }
 
 #[derive(Debug, Clone)]
@@ -91,6 +100,8 @@ pub struct RecView {
     pub score: f64,
     pub base: f64,
     pub contributions: Vec<ContribView>,
+    /// The pros often answered the enemy laner with this champion.
+    pub pro_answer: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -111,7 +122,45 @@ pub struct BlindView {
     pub synergy: f64,
     pub coverage: i32,
     pub counters: Vec<CounterView>,
+    /// The pros' blind-pick record, already included in `score` and `value`.
+    pub pro_blind: Option<ProBlindView>,
 }
+
+#[derive(Debug, Clone)]
+pub struct ProBlindView {
+    /// Shrunk blind win rate over 50, percentage points.
+    pub delta: f64,
+    /// What it adds to the blind score.
+    pub value: f64,
+    /// Share (0-100) of the champion's pro picks made in the first pick phase.
+    pub first_round: i32,
+    /// Raw games picked blind.
+    pub n: u32,
+}
+
+/// How the pros answered the enemy laner, shown while the user has not locked.
+#[derive(Debug, Clone)]
+pub struct AnswersView {
+    pub enemy: ChampRef,
+    pub rows: Vec<AnswerView>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AnswerView {
+    pub champ: ChampRef,
+    /// Share (0-100) of the enemy's answers.
+    pub share: i32,
+    /// Win rate shrunk toward 50 by `n / (n + 10)`.
+    pub wr: f64,
+    /// Win rate as played.
+    pub raw_wr: f64,
+    pub n: u32,
+    /// Too few games to lean on; drawn dimmed.
+    pub tentative: bool,
+}
+
+/// Most answers listed.
+pub const ANSWERS_SHOWN: usize = 5;
 
 #[derive(Debug, Clone)]
 pub struct OddsReasonView {
@@ -140,6 +189,8 @@ pub struct PicksView {
     pub blind: Vec<BlindView>,
     pub recs: Vec<RecView>,
     pub odds: Option<OddsView>,
+    /// What the pros answered your lane opponent with; `None` without that data or a pick to answer.
+    pub answers: Option<AnswersView>,
 }
 
 #[derive(Debug, Clone)]
@@ -271,6 +322,8 @@ pub struct BuildView {
     pub games: u32,
     pub wr: f64,
     pub lane: String,
+    /// Where the build's data comes from when it is not the selected tier's ("" = the tier itself).
+    pub source: String,
     pub opponents: Vec<(ChampRef, String, u32, f64)>,
     pub damage: Option<DamageSplitView>,
     pub pages: Vec<RunePageView>,
@@ -348,6 +401,8 @@ pub struct ClientScreen {
     pub updated_hms: String,
     pub live_url: Option<String>,
     pub auto_copy_live_url: bool,
+    /// Pro games to offer for the locked champion (None until the user's pick is locked).
+    pub pro: Option<ProTarget>,
 }
 
 #[derive(Debug, Clone)]
@@ -358,6 +413,18 @@ pub struct GameScreen {
     pub build_note: String,
     pub teams: Option<Vec<TeamView>>,
     pub players_note: String,
+    /// Pro games to offer for the champion being played.
+    pub pro: Option<ProTarget>,
+}
+
+/// What the pro games panel looks up: the user's champion and role, and their lane opponent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProTarget {
+    pub champ: ChampRef,
+    /// App lane name (top/jungle/middle/bottom/support).
+    pub role: String,
+    pub opponent: Option<ChampRef>,
+    pub region: String,
 }
 
 #[derive(Debug, Clone)]
@@ -386,7 +453,7 @@ pub struct ExploreReportView {
     pub role: String,
     pub tier: String,
     pub tier_label: String,
-    pub days: u32,
+    pub window: String,
     pub champs: Vec<ExploreChampView>,
 }
 
@@ -398,17 +465,12 @@ fn r2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
-pub fn header_view(role: Option<&str>, tier: &str, days: u32) -> HeaderView {
-    let label = TIERS
-        .iter()
-        .find(|&&(id, _)| id == tier)
-        .map(|&(_, l)| l)
-        .unwrap_or(tier);
+pub fn header_view(role: Option<&str>, tier: &str, window: &str) -> HeaderView {
     HeaderView {
         role: role.unwrap_or("").to_string(),
-        tier: label.to_string(),
+        tier: TIER_LABEL.to_string(),
         tier_id: tier.to_string(),
-        days,
+        window: window.to_string(),
     }
 }
 
@@ -422,7 +484,34 @@ pub fn picks_view(
     enemy_lanes: &HashMap<i32, String>,
     odds: Option<&DraftOdds>,
     picks_shown: usize,
+    pro: Option<&ProData>,
 ) -> PicksView {
+    // The enemy in the user's role, while the user has not locked: what pros answered it with.
+    let enemy = ev
+        .lanes
+        .iter()
+        .find(|&(c, l)| *l == ev.role && ev.draft.enemies.contains(c))
+        .map(|(&c, _)| c)
+        .filter(|_| ev.draft.my_locked == 0);
+    let answered: Vec<ProAnswer> = match (pro, enemy) {
+        (Some(p), Some(e)) => p.answers(&ev.role, e),
+        _ => Vec::new(),
+    };
+    let answers = (!answered.is_empty()).then(|| AnswersView {
+        enemy: ChampRef::from_id(enemy.unwrap_or(0), champs),
+        rows: answered
+            .iter()
+            .take(ANSWERS_SHOWN)
+            .map(|a| AnswerView {
+                champ: ChampRef::from_id(a.champion_id, champs),
+                share: (a.share * 100.0).round() as i32,
+                wr: r2(a.shrunk_wr()),
+                raw_wr: r2(a.wr),
+                n: a.n,
+                tentative: a.n < TENTATIVE_N,
+            })
+            .collect(),
+    });
     let found = ev
         .recs
         .iter()
@@ -506,6 +595,12 @@ pub fn picks_view(
                     games: g,
                 })
                 .collect(),
+            pro_blind: b.pro.map(|p| ProBlindView {
+                delta: r2(p.delta),
+                value: r2(p.value),
+                first_round: (p.first_round * 100.0).round() as i32,
+                n: p.n,
+            }),
         })
         .collect();
 
@@ -522,6 +617,7 @@ pub fn picks_view(
                 champ: ChampRef::from_id(r.champion_id, champs),
                 score: r2(r.score),
                 base: r2(r.base),
+                pro_answer: answered.iter().any(|a| a.champion_id == r.champion_id && a.is_notable()),
                 contributions: cs
                     .into_iter()
                     .map(|c| ContribView {
@@ -556,6 +652,7 @@ pub fn picks_view(
         blind,
         recs,
         odds: odds.map(|o| odds_view(o, champs, 4)),
+        answers,
     }
 }
 
@@ -764,6 +861,7 @@ pub fn build_view(bev: &BuildEvaluation, champs: &Champions, assets: &Assets) ->
             games: 0,
             wr: 0.0,
             lane: bev.role.clone(),
+            source: bev.source.to_string(),
             opponents: Vec::new(),
             damage: damage_split(Some(bev), champs),
             pages: Vec::new(),
@@ -972,7 +1070,7 @@ pub fn build_view(bev: &BuildEvaluation, champs: &Champions, assets: &Assets) ->
         if key == "item1"
             && !opts
                 .first()
-                .is_some_and(|o| o.ids().iter().any(|i| SUPPORT_ITEMS.contains(i)))
+                .is_some_and(|o| o.ids().into_iter().any(is_support_item))
         {
             title = "1st item";
         }
@@ -1042,6 +1140,7 @@ pub fn build_view(bev: &BuildEvaluation, champs: &Champions, assets: &Assets) ->
         games: b.games,
         wr: r1(b.wr),
         lane: bev.role.clone(),
+        source: bev.source.to_string(),
         opponents: b
             .vs
             .iter()
@@ -1061,8 +1160,8 @@ fn owned_item(iid: i32, items: &HashSet<i32>, assets: &Assets) -> bool {
     if items.contains(&iid) {
         return true;
     }
-    if SUPPORT_ITEMS.contains(&iid) {
-        return items.iter().any(|i| SUPPORT_ITEMS.contains(i));
+    if is_support_item(iid) {
+        return items.iter().copied().any(is_support_item);
     }
     if let Some(it) = assets.items.get(&iid)
         && it.tags.iter().any(|t| t == "Boots")
@@ -1084,7 +1183,7 @@ fn extra_items(items: &HashSet<i32>, core: &[i32], assets: &Assets) -> Vec<i32> 
     sorted
         .into_iter()
         .filter(|&iid| {
-            if core.contains(&iid) || SUPPORT_ITEMS.contains(&iid) {
+            if core.contains(&iid) || is_support_item(iid) {
                 return false;
             }
             let Some(it) = assets.items.get(&iid) else {
@@ -1157,20 +1256,48 @@ pub fn ingame_build_view(
                 .collect(),
         }
     };
+    let make_exact_opt = |o: &BuildOption| {
+        let mut row = make_opt(o);
+        for part in &mut row.parts {
+            part.owned = owned.contains(&part.id);
+        }
+        row.yours = row.parts.iter().all(|part| part.owned);
+        row
+    };
 
     let cores = b.sections.get("core").map(Vec::as_slice).unwrap_or(&[]);
-    let core = cores.iter().max_by_key(|o| {
-        let ids = o.ids();
-        let own_cnt = ids.iter().filter(|&&i| owned_item(i, &owned, assets)).count();
-        let exact_cnt = ids.iter().filter(|i| owned.contains(i)).count();
-        (own_cnt, exact_cnt)
-    });
+    let core = cores
+        .iter()
+        .enumerate()
+        .max_by_key(|&(idx, o)| {
+            let ids = o.ids();
+            let own_cnt = ids.iter().filter(|&&i| owned_item(i, &owned, assets)).count();
+            let exact_cnt = ids.iter().filter(|i| owned.contains(i)).count();
+            (own_cnt, exact_cnt, std::cmp::Reverse(idx))
+        })
+        .map(|(_, o)| o);
     let path: Vec<PartView> = core
         .map(|c| c.ids().into_iter().map(make_item).collect())
         .unwrap_or_default();
     let nxt = path.iter().find(|p| !p.owned).cloned();
 
     let mut sections = Vec::new();
+    if let Some(opts) = b.sections.get("item1") {
+        let options: Vec<_> = opts
+            .iter()
+            .filter(|o| matches!(o.ids().as_slice(), [id] if SUPPORT_UPGRADES.contains(id)))
+            .map(make_exact_opt)
+            .collect();
+        if !options.is_empty() {
+            sections.push(BuildSectionView {
+                key: "item1".into(),
+                title: "Support upgrade".into(),
+                state: String::new(),
+                options,
+            });
+        }
+    }
+
     let boots = b.sections.get("boots").map(Vec::as_slice).unwrap_or(&[]);
     if !boots.is_empty() && !boots.iter().any(|o| o.ids().iter().all(|i| owned.contains(i))) {
         let mut shown: Vec<&BuildOption> = boots.iter().take(3).collect();
@@ -1181,17 +1308,7 @@ pub fn ingame_build_view(
         {
             shown.push(extra_boot);
         }
-        let rows = shown
-            .into_iter()
-            .map(|o| {
-                let mut row = make_opt(o);
-                for p in &mut row.parts {
-                    p.owned = owned.contains(&p.id);
-                }
-                row.yours = row.parts.iter().all(|p| p.owned);
-                row
-            })
-            .collect();
+        let rows = shown.into_iter().map(make_exact_opt).collect();
         sections.push(BuildSectionView {
             key: "boots".into(),
             title: "Boots".into(),
@@ -1420,19 +1537,13 @@ pub fn explore_report_view(
     champs: &Champions,
     role: &str,
     tier: &str,
-    days: u32,
+    window: &str,
 ) -> ExploreReportView {
-    let tier_label = TIERS
-        .iter()
-        .find(|&&(id, _)| id == tier)
-        .map(|&(_, l)| l)
-        .unwrap_or(tier)
-        .to_string();
     ExploreReportView {
         role: role.to_string(),
         tier: tier.to_string(),
-        tier_label,
-        days,
+        tier_label: TIER_LABEL.to_string(),
+        window: window.to_string(),
         champs: report
             .iter()
             .map(|c| ExploreChampView {
@@ -1767,14 +1878,14 @@ mod tests {
 
     #[test]
     fn picks_view_truncates_to_picks_shown() {
-        let v = picks_view(&eval(8, 0), &Champions::default(), &HashMap::new(), None, 3);
+        let v = picks_view(&eval(8, 0), &Champions::default(), &HashMap::new(), None, 3, None);
         let ids: Vec<i32> = v.recs.iter().map(|r| r.champ.id).collect();
         assert_eq!(ids, vec![1, 2, 3]);
     }
 
     #[test]
     fn picks_view_keeps_lower_ranked_locked_champion_with_true_rank() {
-        let v = picks_view(&eval(8, 7), &Champions::default(), &HashMap::new(), None, 3);
+        let v = picks_view(&eval(8, 7), &Champions::default(), &HashMap::new(), None, 3, None);
         let rows: Vec<(i32, usize)> = v.recs.iter().map(|r| (r.champ.id, r.rank)).collect();
         assert_eq!(rows, vec![(1, 0), (2, 1), (3, 2), (7, 6)]);
     }
@@ -1895,5 +2006,124 @@ mod tests {
         let t = 1_772_667_000.0;
         assert_eq!(date_label(t, 0), "Mar 4");
         assert_eq!(date_label(t, 3600), "Mar 5");
+    }
+
+    #[test]
+    fn ingame_support_upgrades_show_matchup_deltas_and_exact_ownership() {
+        let raw = |lane, rows: &[[i32; 4]]| {
+            serde_json::json!({
+                "header": {"cid": 57, "lane": lane, "n": 1000, "wr": 50.0},
+                "item1": rows,
+            })
+        };
+        let mut build = builds::parse_build(&raw(
+            "support",
+            &[
+                [3865, 50, 60, 600],
+                [3876, 50, 20, 200],
+                [3871, 50, 15, 150],
+                [3190, 50, 5, 50],
+            ],
+        ))
+        .unwrap();
+        let matchup = builds::parse_build(&raw(
+            "support",
+            &[[3876, 54, 60, 300], [3871, 46, 40, 200]],
+        ))
+        .unwrap();
+        builds::add_matchup(&mut build, &matchup, 89, "support", 1.0, 300.0, 20);
+        let mut bev = BuildEvaluation {
+            champion_id: 57,
+            role: "support".into(),
+            build: Some(build),
+            opponents: HashMap::new(),
+            damage: HashMap::new(),
+            threat: HashMap::new(),
+            source: "",
+        };
+        let mut live = LiveGame {
+            champion: "Maokai".into(),
+            role: "support".into(),
+            level: 6,
+            gold: 100.0,
+            items: vec![3866],
+            game_time: 600.0,
+            allies: HashMap::new(),
+            enemies: HashMap::new(),
+            players: Vec::new(),
+        };
+        let view = |live: &LiveGame, bev: &BuildEvaluation| {
+            ingame_build_view(live, Some(bev), &Champions::default(), &Assets::default())
+        };
+        let before_upgrade = view(&live, &bev);
+        let options = &before_upgrade.sections[0].options;
+        assert_eq!(before_upgrade.sections[0].title, "Support upgrade");
+        assert_eq!(options.iter().map(|o| o.parts[0].id).collect::<Vec<_>>(), [3876, 3871]);
+        assert!(options.iter().all(|o| o.has_vs && !o.yours && !o.parts[0].owned));
+        assert_eq!(options[0].matchup, 2.0);
+        assert_eq!(options[0].vs[0].champ.id, 89);
+        assert_eq!(options[1].matchup, -1.6);
+
+        live.items = vec![3871];
+        let after_upgrade = view(&live, &bev);
+        let options = &after_upgrade.sections[0].options;
+        assert!(!options[0].yours && !options[0].parts[0].owned);
+        assert!(options[1].yours && options[1].parts[0].owned);
+
+        bev.build = builds::parse_build(&raw("top", &[[3190, 50, 100, 1000]]));
+        live.items.clear();
+        assert!(view(&live, &bev).sections.is_empty());
+    }
+
+    #[test]
+    fn ingame_core_tie_breaks_toward_first_most_popular_option() {
+        let mut sections = HashMap::new();
+        let opt = |key: &str, pr: f64| BuildOption {
+            key: key.into(),
+            wr: 55.0,
+            pr,
+            games: 100,
+            vs: Vec::new(),
+        };
+        sections.insert(
+            "core".into(),
+            vec![
+                opt("3876_3009_3190", 14.0),
+                opt("3871_6653_3158", 0.5),
+            ],
+        );
+        let b = builds::Build {
+            champion_id: 57,
+            lane: "support".into(),
+            wr: 53.0,
+            games: 1000,
+            pages: HashMap::new(),
+            runes: HashMap::new(),
+            sections,
+            vs: Vec::new(),
+        };
+        let bev = BuildEvaluation {
+            champion_id: 57,
+            role: "support".into(),
+            build: Some(b),
+            opponents: HashMap::new(),
+            damage: HashMap::new(),
+            threat: HashMap::new(),
+            source: "",
+        };
+        let live = LiveGame {
+            champion: "Maokai".into(),
+            role: "support".into(),
+            level: 6,
+            gold: 100.0,
+            items: vec![3866, 1001],
+            game_time: 600.0,
+            allies: HashMap::new(),
+            enemies: HashMap::new(),
+            players: Vec::new(),
+        };
+        let view = ingame_build_view(&live, Some(&bev), &Champions::default(), &Assets::default());
+        let ids: Vec<i32> = view.core.iter().map(|p| p.id).collect();
+        assert_eq!(ids, vec![3876, 3009, 3190]);
     }
 }
