@@ -5,9 +5,9 @@ use egui::{Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, Ui, Ve
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::data::probuilds::{Feed, FeedKey, ProBuilds};
+use crate::data::probuilds::{BuildState, Feed, FeedKey, ProBuilds};
 use crate::domain::probuilds::{
-    ProGame, ProMeta, ProSummary, Stat, champion_page_url, clock, filter_vs, opgg_position, region_or_default,
+    ItemAction, ProBuild, ProGame, ProMeta, ProSummary, Stat, build_steps, champion_page_url, clock, filter_vs, opgg_position, region_or_default,
     summarize, time_ago,
 };
 use crate::engine::views::ProTarget;
@@ -18,6 +18,8 @@ use crate::ui::theme::{ACCENT, BG2, DIM, LINE, LINE2, MUTED, NEG, PANEL, POS, RA
 struct ProUiState {
     vs_only: bool,
     expanded: Option<String>,
+    /// `--pro-games` already expanded the first game.
+    auto_opened: bool,
 }
 
 const ICON: f32 = 18.0;
@@ -61,6 +63,17 @@ pub fn pro_switch(ui: &mut Ui, pro_active: &mut bool, build_label: &str) {
     });
 }
 
+/// `--pro-games`: open the in-game overlay on Pro games with the first game expanded.
+static START_ON_PRO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn start_on_pro_games() {
+    START_ON_PRO.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn starts_on_pro() -> bool {
+    START_ON_PRO.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The in-game overlay keeps its Build / Pro games choice here (it has no state struct of its own).
 pub fn ingame_pro_active(ui: &mut Ui, set: Option<bool>) -> bool {
     let id = egui::Id::new("ig_pro_games_tab");
@@ -68,7 +81,7 @@ pub fn ingame_pro_active(ui: &mut Ui, set: Option<bool>) -> bool {
         if let Some(v) = set {
             d.insert_temp(id, v);
         }
-        d.get_temp::<bool>(id).unwrap_or(false)
+        d.get_temp::<bool>(id).unwrap_or_else(starts_on_pro)
     })
 }
 
@@ -86,15 +99,22 @@ pub fn render_probuilds(ui: &mut Ui, pb: &Arc<ProBuilds>, t: &ProTarget, imgs: &
 
     let state_id = egui::Id::new(("pro_games_state", t.champ.id, position));
     let mut st: ProUiState = ui.data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
+    if st.expanded.is_none()
+        && starts_on_pro()
+        && !st.auto_opened
+        && let Some(g) = feed.rows.first()
+    {
+        st.expanded = Some(g.key.clone());
+        st.auto_opened = true;
+    }
     if t.opponent.is_none() {
         st.vs_only = false;
     }
 
     // Header: what is shown, and the lane-opponent filter.
-    ui.horizontal_wrapped(|ui| {
-        ui.label(strong(format!("{} {}", t.champ.name, role_label(&t.role))).size(12.5).color(TEXT));
-        ui.label(RichText::new(format!("pro games · {}", key.region.to_uppercase())).size(10.5).color(MUTED));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &t.opponent {
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            match &t.opponent {
             Some(opp) => {
                 let on = st.vs_only;
                 if ui
@@ -110,6 +130,11 @@ pub fn render_probuilds(ui: &mut Ui, pb: &Arc<ProBuilds>, t: &ProTarget, imgs: &
                 ui.add_enabled(false, egui::Button::new(RichText::new("vs lane opponent").size(11.0)))
                     .on_disabled_hover_text("Your lane opponent is not known yet");
             }
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(strong(format!("{} {}", t.champ.name, role_label(&t.role))).size(12.5).color(TEXT)).truncate());
+                ui.add(egui::Label::new(RichText::new(format!("pro games · {}", key.region.to_uppercase())).size(10.5).color(MUTED)).truncate());
+            });
         });
     });
     ui.add_space(2.0);
@@ -152,7 +177,7 @@ pub fn render_probuilds(ui: &mut Ui, pb: &Arc<ProBuilds>, t: &ProTarget, imgs: &
                     st.expanded = if open { None } else { Some(g.key.clone()) };
                 }
                 if open {
-                    render_detail(ui, g, &feed.meta, imgs, &t.champ.name);
+                    render_detail(ui, pb, g, &feed.meta, imgs, &t.champ.name);
                 }
             }
 
@@ -251,29 +276,32 @@ fn render_summary(ui: &mut Ui, s: &ProSummary, meta: &ProMeta, imgs: &mut ImageC
                 (true, Some(o)) => format!(" vs {}", o.name),
                 _ => String::new(),
             };
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(strong("Summary").size(11.5).color(ACCENT));
                 let wr = if s.sample > 0 { s.wins as f64 * 100.0 / s.sample as f64 } else { 0.0 };
-                ui.label(
-                    RichText::new(format!("{} games{} · {} win rate", s.sample, scope, pct(wr)))
-                        .size(10.5)
-                        .color(MUTED),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("{} games{} · {} win rate", s.sample, scope, pct(wr)))
+                            .size(10.5)
+                            .color(MUTED),
+                    )
+                    .extend(),
                 );
             });
             if s.sample == 0 {
                 return;
             }
             if let Some(k) = s.keystones.first() {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     summary_label(ui, "Keystone");
                     let (name, url) = meta.runes.get(&k.key).map_or(("?".to_string(), String::new()), |m| (m.name.clone(), m.icon.clone()));
                     icon(ui, imgs, &name, &url, ICON + 4.0, "");
-                    ui.label(RichText::new(&name).size(11.0).color(TEXT2));
+                    ui.add(egui::Label::new(RichText::new(&name).size(11.0).color(TEXT2)).extend());
                     stat_text(ui, k, s.sample);
                 });
             }
             if let Some(sp) = s.spells.first() {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     summary_label(ui, "Spells");
                     for id in [sp.key.0, sp.key.1] {
                         let (name, url) = meta.spells.get(&id).map_or(("?".to_string(), String::new()), |m| (m.name.clone(), m.icon.clone()));
@@ -292,8 +320,8 @@ fn render_summary(ui: &mut Ui, s: &ProSummary, meta: &ProMeta, imgs: &mut ImageC
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             item_icon(ui, imgs, meta, st.key, ICON + 6.0);
-                            ui.label(RichText::new(pct(st.share(s.sample))).size(9.5).color(TEXT2));
-                            ui.label(RichText::new(format!("{} WR", pct(st.win_rate()))).size(9.0).color(DIM));
+                            ui.add(egui::Label::new(RichText::new(pct(st.share(s.sample))).size(9.5).color(TEXT2)).extend());
+                            ui.add(egui::Label::new(RichText::new(format!("{} WR", pct(st.win_rate()))).size(9.0).color(DIM)).extend());
                         })
                         .response
                         .on_hover_text(format!(
@@ -314,10 +342,13 @@ fn summary_label(ui: &mut Ui, text: &str) {
 }
 
 fn stat_text<K>(ui: &mut Ui, st: &Stat<K>, sample: u32) {
-    ui.label(
-        RichText::new(format!("{} of games · {} WR", pct(st.share(sample)), pct(st.win_rate())))
-            .size(10.5)
-            .color(MUTED),
+    ui.add(
+        egui::Label::new(
+            RichText::new(format!("{} · {} WR", pct(st.share(sample)), pct(st.win_rate())))
+                .size(10.5)
+                .color(MUTED),
+        )
+        .extend(),
     );
 }
 
@@ -333,15 +364,18 @@ fn render_row(ui: &mut Ui, g: &ProGame, meta: &ProMeta, imgs: &mut ImageCache, o
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
             ui.horizontal(|ui| {
-                let (label, col) = if g.win { ("W", POS) } else { ("L", NEG) };
-                ui.label(strong(label).size(12.0).color(col));
-                let who = if g.team.is_empty() { g.nickname.clone() } else { format!("{} · {}", g.nickname, g.team) };
-                ui.add(egui::Label::new(strong(who).size(11.5).color(TEXT)).truncate());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(RichText::new(format!("{} · {}", time_ago(g.created_ms, now), g.patch)).size(10.0).color(DIM));
+                    ui.label(strong(g.kda_text()).size(11.0).color(TEXT2));
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        let (label, col) = if g.win { ("W", POS) } else { ("L", NEG) };
+                        ui.label(strong(label).size(12.0).color(col));
+                        let who = if g.team.is_empty() { g.nickname.clone() } else { format!("{} · {}", g.nickname, g.team) };
+                        ui.add(egui::Label::new(strong(who).size(11.5).color(TEXT)).truncate());
+                    });
                 });
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if let Some(o) = &g.opponent {
                     let c = meta.champions.get(&o.champion_id);
                     let name = c.map_or_else(|| format!("#{}", o.champion_id), |c| c.name.clone());
@@ -359,8 +393,6 @@ fn render_row(ui: &mut Ui, g: &ProGame, meta: &ProMeta, imgs: &mut ImageCache, o
                 for &id in &g.items {
                     item_icon(ui, imgs, meta, id, ICON);
                 }
-                ui.add_space(2.0);
-                ui.label(RichText::new(g.kda_text()).size(11.0).color(TEXT2));
             });
         });
     let resp = ui
@@ -369,7 +401,7 @@ fn render_row(ui: &mut Ui, g: &ProGame, meta: &ProMeta, imgs: &mut ImageCache, o
     resp.clicked()
 }
 
-fn render_detail(ui: &mut Ui, g: &ProGame, meta: &ProMeta, imgs: &mut ImageCache, champ_name: &str) {
+fn render_detail(ui: &mut Ui, pb: &Arc<ProBuilds>, g: &ProGame, meta: &ProMeta, imgs: &mut ImageCache, champ_name: &str) {
     egui::Frame::new()
         .fill(PANEL)
         .stroke(Stroke::new(1.0, LINE))
@@ -394,7 +426,7 @@ fn render_detail(ui: &mut Ui, g: &ProGame, meta: &ProMeta, imgs: &mut ImageCache
 
             let rune = |id: i32| meta.runes.get(&id).map_or_else(|| format!("Rune {id}"), |r| r.name.clone());
             let page = |id: i32| meta.rune_pages.get(&id).map_or_else(|| format!("Tree {id}"), |r| r.name.clone());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if g.keystone != 0 {
                     let r = meta.runes.get(&g.keystone);
                     icon(ui, imgs, &rune(g.keystone), r.map_or("", |r| r.icon.as_str()), 24.0, "");
@@ -415,12 +447,37 @@ fn render_detail(ui: &mut Ui, g: &ProGame, meta: &ProMeta, imgs: &mut ImageCache
                 }
             });
 
-            ui.label(RichText::new("Items (final build; purchase order is not available)").size(10.0).color(DIM));
-            for &id in g.items.iter().chain((g.trinket != 0).then_some(&g.trinket)) {
-                ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.label(RichText::new("Final").size(10.5).color(MUTED));
+                for &id in g.items.iter().chain((g.trinket != 0).then_some(&g.trinket)) {
                     item_icon(ui, imgs, meta, id, 20.0);
-                    ui.label(RichText::new(meta.item_name(id)).size(11.0).color(TEXT2));
-                });
+                }
+            });
+
+            ui.add_space(2.0);
+            ui.label(strong("Item build").size(11.0).color(TEXT2));
+            match pb.build(g) {
+                BuildState::Ready(b) => {
+                    render_build_path(ui, &b, meta, imgs);
+                    if !b.skills.is_empty() {
+                        render_skills(ui, &b.skills);
+                    }
+                }
+                BuildState::Loading => {
+                    ui.label(RichText::new("Loading purchase order...").size(10.5).color(MUTED));
+                }
+                BuildState::Missing => {
+                    ui.label(RichText::new("op.gg has no purchase order for this game.").size(10.5).color(DIM));
+                }
+                BuildState::Failed(e) => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Could not load the purchase order.").size(10.5).color(NEG)).on_hover_text(&e);
+                        if ui.button(RichText::new("Retry").size(10.5)).clicked() {
+                            pb.retry_build(&g.key);
+                        }
+                    });
+                }
             }
 
             ui.add_space(2.0);
@@ -462,6 +519,87 @@ fn render_detail(ui: &mut Ui, g: &ProGame, meta: &ProMeta, imgs: &mut ImageCache
                 open_url(&champion_page_url(&key));
             }
         });
+}
+
+const PATH_ICON: f32 = 22.0;
+
+/// The purchase order grouped by minute, op.gg style: `[items] › [items] › ...` with the minute
+/// under each group, a count on repeated buys and sold items greyed with a red cross.
+fn render_build_path(ui: &mut Ui, b: &ProBuild, meta: &ProMeta, imgs: &mut ImageCache) {
+    let steps = build_steps(&b.events);
+    if steps.is_empty() {
+        ui.label(RichText::new("No purchases recorded.").size(10.5).color(DIM));
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(3.0, 4.0);
+        for (i, step) in steps.iter().enumerate() {
+            if i > 0 {
+                ui.label(RichText::new("›").size(13.0).color(DIM));
+            }
+            let w = step.items.len() as f32 * (PATH_ICON + 1.0) + 5.0;
+            ui.allocate_ui_with_layout(Vec2::new(w.max(30.0), PATH_ICON + 20.0), Layout::top_down(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(1.0, 1.0);
+                egui::Frame::new()
+                    .fill(BG2)
+                    .corner_radius(CornerRadius::same(3))
+                    .inner_margin(egui::Margin::same(2))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 1.0;
+                            for &(action, id, n) in &step.items {
+                                path_item(ui, imgs, b, meta, action, id, n, step.minute);
+                            }
+                        });
+                    });
+                ui.label(RichText::new(format!("{} min", step.minute)).size(9.5).color(MUTED));
+            });
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn path_item(ui: &mut Ui, imgs: &mut ImageCache, b: &ProBuild, meta: &ProMeta, action: ItemAction, id: i32, n: u32, minute: u32) {
+    let item = b.items.get(&id).or_else(|| meta.items.get(&id));
+    let name = item.map_or_else(|| format!("Item {id}"), |i| i.name.clone());
+    let sold = action == ItemAction::Sold;
+    let tint = if sold { Color32::from_rgba_unmultiplied(150, 150, 150, 110) } else { Color32::WHITE };
+    let resp = imgs.paint_icon(ui, &name, item.map_or("", |i| i.icon.as_str()), Vec2::splat(PATH_ICON), 3.0, tint);
+    let r = resp.rect;
+    let p = ui.painter();
+    if n > 1 {
+        let badge = egui::Rect::from_min_size(r.right_bottom() - Vec2::new(11.0, 11.0), Vec2::splat(11.0));
+        p.rect_filled(badge, CornerRadius::same(2), Color32::from_black_alpha(200));
+        p.text(badge.center(), egui::Align2::CENTER_CENTER, n.to_string(), egui::FontId::proportional(9.0), TEXT);
+    }
+    if sold {
+        let c = r.right_top() + Vec2::new(-4.0, 4.0);
+        p.circle_filled(c, 5.0, NEG);
+        p.text(c, egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(9.5), Color32::WHITE);
+    }
+    let what = match (sold, n) {
+        (true, _) => "sold".to_string(),
+        (false, 1) => "bought".to_string(),
+        (false, n) => format!("bought ×{n}"),
+    };
+    resp.on_hover_text(format!("{name}: {what} at {minute} min"));
+}
+
+/// Skill level-up order as letters, the ultimate highlighted.
+fn render_skills(ui: &mut Ui, skills: &[u8]) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.label(RichText::new("Skills").size(10.5).color(MUTED));
+        for &s in skills.iter().take(18) {
+            let (letter, col) = match s {
+                1 => ("Q", TEXT2),
+                2 => ("W", TEXT2),
+                3 => ("E", TEXT2),
+                _ => ("R", ACCENT),
+            };
+            ui.label(strong(letter).size(10.5).color(col));
+        }
+    });
 }
 
 fn open_url(url: &str) {

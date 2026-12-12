@@ -81,6 +81,9 @@ struct Cli {
     behind: String,
     #[arg(long)]
     screenshot: Option<PathBuf>,
+    /// Start the in-game overlay on the Pro games tab with the first game expanded (for screenshots).
+    #[arg(long)]
+    pro_games: bool,
     /// Capture the Settings window instead of the main panel.
     #[arg(long, requires = "screenshot")]
     screenshot_settings: bool,
@@ -868,6 +871,9 @@ fn main() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let cli = Cli::parse();
+    if cli.pro_games {
+        ui::probuilds_view::start_on_pro_games();
+    }
     if cli.simulate && cli.role.is_none() {
         eprintln!("--simulate needs --role");
         std::process::exit(2);

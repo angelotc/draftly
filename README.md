@@ -124,7 +124,9 @@ Switch the Build tab to **Pro games** to see recent solo-queue games of professi
 champion in your role, from op.gg. A summary of the loaded games (keystone, core items and more) sits
 above the list of games. Turn on the **vs opponent** filter to keep only games against your lane
 opponent's champion (it needs a known opponent), expand a game for its runes, spells, final items,
-KDA, CS and lane opponent, and use **Load more** for older games. **Open on op.gg** jumps to the full
+KDA, CS and lane opponent, and use **Load more** for older games. An expanded game also loads its
+**Item build** from op.gg: the purchase order grouped by game minute (repeat buys show a count, sold
+items are greyed with a red cross) and the skill level-up order. **Open on op.gg** jumps to the full
 page. The same panel is in the in-game overlay. Choose the region with `probuilds_region` (`kr`,
 `euw` or `na`; `kr` by default).
 

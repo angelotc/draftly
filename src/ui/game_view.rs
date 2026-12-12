@@ -159,8 +159,17 @@ fn render_game_layout(ui: &mut Ui, g: &GameScreen, pb: &Arc<ProBuilds>, imgs: &m
                             pro_on = ingame_pro_active(ui, Some(active));
                         }
                         if let (true, Some(t)) = (pro_on, &g.pro) {
-                            ui.set_max_height(body_h);
-                            render_probuilds(ui, pb, t, imgs);
+                            // A child sized to what is left under the switch: set_max_height on this
+                            // ui would move its cursor back to the top and draw over the switch.
+                            let left = (body_h - (ui.cursor().min.y - ui.min_rect().min.y)).max(1.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(ui.available_width(), left),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_max_height(left);
+                                    render_probuilds(ui, pb, t, imgs);
+                                },
+                            );
                             return;
                         }
                         egui::ScrollArea::vertical()

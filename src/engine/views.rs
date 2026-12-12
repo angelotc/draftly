@@ -101,7 +101,24 @@ pub struct RecView {
     pub base: f64,
     pub contributions: Vec<ContribView>,
     /// The pros often answered the enemy laner with this champion.
-    pub pro_answer: bool,
+    pub pro_answer: Option<ProAnswerTag>,
+}
+
+/// Why a pick carries the "Pro answer" tag: where it ranks among the pros' answers to the enemy laner.
+#[derive(Debug, Clone)]
+pub struct ProAnswerTag {
+    /// 1-based rank among the answers, most-played first.
+    pub rank: usize,
+    /// How many different champions the pros answered with.
+    pub of: usize,
+    pub enemy: String,
+    /// Share (0-100) of the enemy's answers.
+    pub share: i32,
+    /// Win rate shrunk toward 50 by `n / (n + 10)`.
+    pub wr: f64,
+    /// Win rate as played.
+    pub raw_wr: f64,
+    pub n: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -617,7 +634,21 @@ pub fn picks_view(
                 champ: ChampRef::from_id(r.champion_id, champs),
                 score: r2(r.score),
                 base: r2(r.base),
-                pro_answer: answered.iter().any(|a| a.champion_id == r.champion_id && a.is_notable()),
+                pro_answer: answered
+                    .iter()
+                    .position(|a| a.champion_id == r.champion_id && a.is_notable())
+                    .map(|i| {
+                        let a = &answered[i];
+                        ProAnswerTag {
+                            rank: i + 1,
+                            of: answered.len(),
+                            enemy: ChampRef::from_id(enemy.unwrap_or(0), champs).name,
+                            share: (a.share * 100.0).round() as i32,
+                            wr: r2(a.shrunk_wr()),
+                            raw_wr: r2(a.wr),
+                            n: a.n,
+                        }
+                    }),
                 contributions: cs
                     .into_iter()
                     .map(|c| ContribView {

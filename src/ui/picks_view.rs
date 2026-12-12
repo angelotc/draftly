@@ -1,6 +1,6 @@
 use egui::{Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rangef, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 
-use crate::engine::views::{AnswersView, BlindView, ChampRef, ContribView, PicksView, ProBlindView, RecView};
+use crate::engine::views::{AnswersView, BlindView, ChampRef, ContribView, PicksView, ProAnswerTag, ProBlindView, RecView};
 
 use crate::images::ImageCache;
 use crate::ui::theme::{ACCENT, ALLY, DIM, ENEMY, LINE, LINE2, MUTED, NEG, PANEL, POS, RAISED, TEXT, TEXT2, fmt_signed, heat_bg, short_lane, strong, strong_font};
@@ -436,7 +436,7 @@ pub fn render_best_picks(
                                 top_score,
                                 reason: best_reason(r),
                                 rank_color: if selected { ACCENT } else { DIM },
-                                pro_answer: r.pro_answer,
+                                pro_answer: r.pro_answer.as_ref(),
                             };
                             paint_simple_row(ui, imgs, &columns, row, &row_data);
                         }
@@ -490,8 +490,8 @@ pub fn render_best_picks(
                         paint_rank(ui, columns.cell(row, 0), r.rank, if selected { ACCENT } else { DIM });
                         paint_table_champion(ui, imgs, columns.cell(row, 1), &r.champ);
                         table_text(ui, columns.champion_name(row), Align::Min, &r.champ.name, strong_font(14.0), TEXT);
-                        if r.pro_answer {
-                            paint_pro_answer_tag(ui, columns.champion_name(row), &r.champ.name);
+                        if let Some(tag) = &r.pro_answer {
+                            paint_pro_answer_tag(ui, columns.champion_name(row), resp.id.with("pro"), &r.champ.name, tag);
                         }
                         let color = if r.score >= 0.0 { POS } else { NEG };
                         paint_score(
@@ -546,7 +546,8 @@ pub fn render_best_picks(
 }
 
 /// "Pro answer" tag after a champion's name: the pros often answered the enemy laner with it.
-fn paint_pro_answer_tag(ui: &Ui, name_cell: Rect, name: &str) {
+/// Hovering it tells where the pick ranks among the pros' answers and how it did.
+fn paint_pro_answer_tag(ui: &Ui, name_cell: Rect, id: egui::Id, name: &str, t: &ProAnswerTag) {
     let font = strong_font(9.5);
     let name_w = ui.painter().layout_no_wrap(name.to_owned(), strong_font(14.0), TEXT).size().x;
     let text_w = ui.painter().layout_no_wrap("Pro answer".to_owned(), font.clone(), ACCENT).size().x;
@@ -560,6 +561,17 @@ fn paint_pro_answer_tag(ui: &Ui, name_cell: Rect, name: &str) {
     );
     ui.painter().rect_stroke(tag, CornerRadius::same(4), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
     ui.painter().text(tag.center(), Align2::CENTER_CENTER, "Pro answer", font, ACCENT);
+    ui.interact(tag, id, Sense::hover()).on_hover_text(pro_answer_tip(name, t));
+}
+
+/// e.g. "Nami is the pros' #1 answer to Lulu (of 7 ...)" plus its share and win rate.
+fn pro_answer_tip(name: &str, t: &ProAnswerTag) -> String {
+    format!(
+        "{name} is the pros' #{} answer to {} (of {} champions they answered with).\n\
+         Picked in {}% of the pro games where {} was answered, {:.1}% win rate as played\n\
+         ({:.1}% shrunk toward 50 for the {} games).",
+        t.rank, t.enemy, t.of, t.share, t.enemy, t.raw_wr, t.wr, t.n
+    )
 }
 
 /// "Pros answer <enemy> with:" and the most common responses with share, shrunk win rate and games.
@@ -618,15 +630,15 @@ struct SimpleRow<'a> {
     top_score: f64,
     reason: String,
     rank_color: Color32,
-    pro_answer: bool,
+    pro_answer: Option<&'a ProAnswerTag>,
 }
 
 fn paint_simple_row(ui: &mut Ui, imgs: &mut ImageCache, columns: &TableColumns, row: Rect, r: &SimpleRow) {
     paint_rank(ui, columns.cell(row, 0), r.rank, r.rank_color);
     paint_table_champion(ui, imgs, columns.cell(row, 1), r.champ);
     table_text(ui, columns.champion_name(row), Align::Min, &r.champ.name, strong_font(14.0), TEXT);
-    if r.pro_answer {
-        paint_pro_answer_tag(ui, columns.champion_name(row), &r.champ.name);
+    if let Some(tag) = r.pro_answer {
+        paint_pro_answer_tag(ui, columns.champion_name(row), ui.id().with(("pro", r.champ.id)), &r.champ.name, tag);
     }
     let color = if r.score >= 0.0 { POS } else { NEG };
     paint_score(ui, columns.cell(row, 2), &fmt_signed(r.score, 2), color, (r.score.abs() / r.top_score) as f32);
@@ -909,7 +921,7 @@ pub fn render_blind_picks(ui: &mut Ui, d: &PicksView, detailed: bool, imgs: &mut
                         top_score,
                         reason: blind_reason(r),
                         rank_color: if top { ACCENT } else { DIM },
-                        pro_answer: false,
+                        pro_answer: None,
                     };
                     paint_simple_row(ui, imgs, &columns, row, &row_data);
                 }
@@ -1075,7 +1087,7 @@ mod tests {
     }
 
     fn rec(contributions: Vec<ContribView>) -> RecView {
-        RecView { rank: 0, champ: champ("Pick"), score: 0.0, base: 0.0, contributions, pro_answer: false }
+        RecView { rank: 0, champ: champ("Pick"), score: 0.0, base: 0.0, contributions, pro_answer: None }
     }
 
     fn blind(value: f64, counters: &[&str]) -> BlindView {

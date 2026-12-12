@@ -42,6 +42,8 @@ pub struct ProOpponent {
 pub struct ProGame {
     pub key: String,
     pub game_id: String,
+    pub region: String,
+    pub participant_id: i32,
     pub created_ms: i64,
     pub patch: String,
     pub length_secs: u32,
@@ -194,6 +196,9 @@ struct RawRow {
     key: String,
     #[serde(rename = "gameId")]
     game_id: String,
+    region: String,
+    #[serde(rename = "participantId")]
+    participant_id: i32,
     #[serde(rename = "createdAtMs")]
     created_ms: i64,
     #[serde(rename = "metaVersion")]
@@ -297,6 +302,8 @@ pub fn parse_page(body: &str) -> Result<ProPage, String> {
             ProGame {
                 key: r.key,
                 game_id: r.game_id,
+                region: r.region,
+                participant_id: r.participant_id,
                 created_ms: r.created_ms,
                 patch: r.patch,
                 length_secs: r.length_secs,
@@ -424,6 +431,175 @@ pub fn filter_vs(rows: &[ProGame], opponent_champion: i32) -> Vec<&ProGame> {
         .collect()
 }
 
+// ---- one game's build (purchase order) ----
+
+/// The game's page on op.gg esports; it carries the player's puuid that the build endpoint needs.
+pub fn match_page_url(g: &ProGame) -> String {
+    format!(
+        "https://esports.op.gg/probuilds/matches/{}/{}/{}/{}",
+        g.region,
+        urlencoding::encode(&g.game_id),
+        g.created_ms,
+        g.participant_id
+    )
+}
+
+/// The player's puuid from a match page: `props.pageProps.match.header.row.puuid` of its
+/// `__NEXT_DATA__` JSON.
+pub fn puuid_from_match_page(html: &str) -> Option<String> {
+    let start = html.find("id=\"__NEXT_DATA__\"")?;
+    let body = &html[start..];
+    let open = body.find('>')? + 1;
+    let close = body[open..].find("</script>")? + open;
+    let v: serde_json::Value = serde_json::from_str(&body[open..close]).ok()?;
+    v.pointer("/props/pageProps/match/header/row/puuid")?
+        .as_str()
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemAction {
+    Bought,
+    Sold,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItemEvent {
+    pub action: ItemAction,
+    pub ms: u64,
+    pub item: i32,
+}
+
+/// One stop on the build path: what was bought or sold in one minute of the game.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildStep {
+    pub minute: u32,
+    /// In purchase order; the same item bought (or sold) back to back is one entry with a count.
+    pub items: Vec<(ItemAction, i32, u32)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ProBuild {
+    /// Purchases and sales in time order, undos already applied.
+    pub events: Vec<ItemEvent>,
+    /// Skill slot (1-4 = Q W E R) of each level-up, in order.
+    pub skills: Vec<u8>,
+    /// Names and icons for the items in `events`.
+    pub items: HashMap<i32, MetaItem>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawItemEvent {
+    #[serde(rename = "type")]
+    kind: String,
+    timestamp: u64,
+    #[serde(rename = "itemId")]
+    item_id: i32,
+    #[serde(rename = "beforeId")]
+    before_id: Option<i32>,
+    #[serde(rename = "afterId")]
+    after_id: Option<i32>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawSkillEvent {
+    timestamp: u64,
+    #[serde(rename = "skillSlot")]
+    skill_slot: u8,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawBuild {
+    #[serde(rename = "itemEvents")]
+    item_events: Vec<RawItemEvent>,
+    #[serde(rename = "skillEvents")]
+    skill_events: Vec<RawSkillEvent>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawBuildMeta {
+    items: HashMap<String, RawItem>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawBuildPage {
+    status: String,
+    build: Option<RawBuild>,
+    meta: RawBuildMeta,
+}
+
+/// Purchases and sales in time order with each undo removing the latest purchase (or sale) it
+/// takes back, as op.gg does.
+fn resolve_undos(mut raw: Vec<RawItemEvent>) -> Vec<ItemEvent> {
+    raw.sort_by_key(|e| e.timestamp);
+    let mut out: Vec<ItemEvent> = Vec::new();
+    for e in raw {
+        let action = match e.kind.as_str() {
+            "ITEM_PURCHASED" => ItemAction::Bought,
+            "ITEM_SOLD" => ItemAction::Sold,
+            "ITEM_UNDO" => {
+                // An undone sale has no before item and the sold item as after.
+                let (undone, item) = match (e.before_id, e.after_id) {
+                    (None, Some(after)) => (ItemAction::Sold, after),
+                    (before, _) => (ItemAction::Bought, before.unwrap_or(e.item_id)),
+                };
+                if let Some(i) = out.iter().rposition(|x| x.action == undone && x.item == item) {
+                    out.remove(i);
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        out.push(ItemEvent { action, ms: e.timestamp, item: e.item_id });
+    }
+    out
+}
+
+/// Parse the build endpoint. `Ok(None)` when op.gg has no build for the game.
+pub fn parse_build(body: &str) -> Result<Option<ProBuild>, String> {
+    let raw: RawBuildPage = serde_json::from_str(body).map_err(|e| format!("unexpected response: {e}"))?;
+    if raw.status != "ok" {
+        return Err(format!("endpoint status {:?}", raw.status));
+    }
+    let Some(b) = raw.build else { return Ok(None) };
+    let mut skills = b.skill_events;
+    skills.sort_by_key(|e| e.timestamp);
+    Ok(Some(ProBuild {
+        events: resolve_undos(b.item_events),
+        skills: skills.into_iter().map(|e| e.skill_slot).filter(|s| (1..=4).contains(s)).collect(),
+        items: by_id(raw.meta.items, |i| MetaItem {
+            name: i.name,
+            icon: i.image_url,
+            depth: i.depth,
+            from_items: i.from_items,
+            into_items: i.into_items,
+        }),
+    }))
+}
+
+/// The events grouped by game minute, like op.gg's item build.
+pub fn build_steps(events: &[ItemEvent]) -> Vec<BuildStep> {
+    let mut steps: Vec<BuildStep> = Vec::new();
+    for e in events {
+        let minute = (e.ms / 60_000) as u32;
+        if steps.last().is_none_or(|s| s.minute != minute) {
+            steps.push(BuildStep { minute, items: Vec::new() });
+        }
+        let items = &mut steps.last_mut().unwrap().items;
+        match items.last_mut() {
+            Some((a, id, n)) if *a == e.action && *id == e.item => *n += 1,
+            _ => items.push((e.action, e.item, 1)),
+        }
+    }
+    steps
+}
+
 pub fn time_ago(created_ms: i64, now_ms: i64) -> String {
     let secs = ((now_ms - created_ms) / 1000).max(0);
     match secs {
@@ -459,6 +635,59 @@ mod tests {
             opponent: opp.map(|c| ProOpponent { champion_id: c, ..Default::default() }),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn parses_build_and_applies_undos() {
+        let body = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/probuilds_build.json"),
+        )
+        .unwrap();
+        let b = parse_build(&body).unwrap().unwrap();
+        // 1018 and 1029 were bought, undone, then 1018 bought again: 1029 never shows.
+        let at_7: Vec<i32> = b.events.iter().filter(|e| e.ms / 60_000 == 7).map(|e| e.item).collect();
+        assert_eq!(at_7, vec![1018, 1036, 2055]);
+        assert!(b.events.iter().any(|e| e.action == ItemAction::Sold && e.item == 2031));
+        assert!(b.events.windows(2).all(|w| w[0].ms <= w[1].ms));
+        assert!(!b.skills.is_empty());
+        assert!(b.items.contains_key(&1001));
+
+        let steps = build_steps(&b.events);
+        assert_eq!(steps[0].minute, 0);
+        // Two health potions bought back to back collapse into one entry with a count.
+        assert!(steps[0].items.contains(&(ItemAction::Bought, 2003, 2)));
+        assert!(steps.windows(2).all(|w| w[0].minute < w[1].minute));
+    }
+
+    #[test]
+    fn undo_of_a_sale_restores_it() {
+        let ev = |kind: &str, t, item, before, after| RawItemEvent {
+            kind: kind.into(),
+            timestamp: t,
+            item_id: item,
+            before_id: before,
+            after_id: after,
+        };
+        let out = resolve_undos(vec![
+            ev("ITEM_PURCHASED", 1, 1055, None, None),
+            ev("ITEM_SOLD", 2, 1055, None, None),
+            ev("ITEM_UNDO", 3, 0, None, Some(1055)),
+        ]);
+        assert_eq!(out, vec![ItemEvent { action: ItemAction::Bought, ms: 1, item: 1055 }]);
+    }
+
+    #[test]
+    fn no_build_is_none() {
+        assert_eq!(parse_build(r#"{"status":"ok","build":null,"meta":{}}"#).unwrap(), None);
+    }
+
+    #[test]
+    fn reads_puuid_from_match_page() {
+        let html = r#"<html><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"match":{"header":{"row":{"puuid":"abc"}}}}}}</script></html>"#;
+        assert_eq!(puuid_from_match_page(html).as_deref(), Some("abc"));
+        assert_eq!(puuid_from_match_page("<html></html>"), None);
+        let g = ProGame { region: "kr".into(), game_id: "a=".into(), created_ms: 5, participant_id: 8, ..Default::default() };
+        assert_eq!(match_page_url(&g), "https://esports.op.gg/probuilds/matches/kr/a%3D/5/8");
     }
 
     #[test]

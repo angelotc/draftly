@@ -9,9 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
-use crate::domain::probuilds::{ProGame, ProMeta, ProPage, parse_page};
+use crate::domain::probuilds::{ProBuild, ProGame, ProMeta, ProPage, match_page_url, parse_build, parse_page, puuid_from_match_page};
 
 pub const BASE: &str = "https://esports.op.gg/api/probuilds/games";
+pub const BUILD_URL: &str = "https://esports.op.gg/api/probuilds/build";
 pub const PAGE_TTL: Duration = Duration::from_secs(30 * 60);
 const TIMEOUT: Duration = Duration::from_secs(12);
 const USER_AGENT: &str = "draftly";
@@ -39,10 +40,22 @@ pub struct Feed {
 
 type PageKey = (String, i32, String, String);
 
+/// One game's purchase order, fetched when its row is opened.
+#[derive(Debug, Clone)]
+pub enum BuildState {
+    Loading,
+    Ready(Arc<ProBuild>),
+    /// op.gg has no build for this game.
+    Missing,
+    Failed(String),
+}
+
 pub struct ProBuilds {
     http: Client,
     pages: Mutex<HashMap<PageKey, (Instant, Arc<ProPage>)>>,
     feeds: Mutex<HashMap<FeedKey, Arc<Feed>>>,
+    /// By game key (`gameId:participantId`); kept for the session.
+    builds: Mutex<HashMap<String, BuildState>>,
     repaint: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
@@ -63,6 +76,7 @@ impl ProBuilds {
             http,
             pages: Mutex::new(HashMap::new()),
             feeds: Mutex::new(HashMap::new()),
+            builds: Mutex::new(HashMap::new()),
             repaint: Mutex::new(None),
         }
     }
@@ -129,6 +143,71 @@ impl ProBuilds {
             if f.loaded { f.next_cursor.clone() } else { None }
         };
         self.spawn_fetch(key.clone(), cursor);
+    }
+
+    /// The game's build as loaded so far; starts loading it the first time it is asked for.
+    /// Cheap enough to call every frame.
+    pub fn build(self: &Arc<Self>, g: &ProGame) -> BuildState {
+        {
+            let mut builds = self.builds.lock().unwrap();
+            if let Some(b) = builds.get(&g.key) {
+                return b.clone();
+            }
+            builds.insert(g.key.clone(), BuildState::Loading);
+        }
+        let this = Arc::clone(self);
+        let g = g.clone();
+        tokio::spawn(async move {
+            let state = match this.fetch_build(&g).await {
+                Ok(Some(b)) => BuildState::Ready(Arc::new(b)),
+                Ok(None) => BuildState::Missing,
+                Err(e) => {
+                    warn!("pro build unavailable: {e}");
+                    BuildState::Failed(e)
+                }
+            };
+            this.builds.lock().unwrap().insert(g.key.clone(), state);
+            this.wake();
+        });
+        BuildState::Loading
+    }
+
+    /// Forget a failed build so the next `build` call fetches it again.
+    pub fn retry_build(&self, key: &str) {
+        let mut builds = self.builds.lock().unwrap();
+        if matches!(builds.get(key), Some(BuildState::Failed(_))) {
+            builds.remove(key);
+        }
+    }
+
+    async fn get_text(&self, req: reqwest::RequestBuilder) -> Result<String, String> {
+        let resp = req.send().await.map_err(|e| format!("request failed: {e}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(format!("HTTP {status}"));
+        }
+        resp.text().await.map_err(|e| format!("read failed: {e}"))
+    }
+
+    /// The feed rows carry no puuid, so read it from the game's page, then ask for the build.
+    async fn fetch_build(&self, g: &ProGame) -> Result<Option<ProBuild>, String> {
+        let html = self.get_text(self.http.get(match_page_url(g))).await?;
+        let Some(puuid) = puuid_from_match_page(&html) else {
+            return Ok(None);
+        };
+        let created = g.created_ms.to_string();
+        let body = self
+            .get_text(self.http.get(BUILD_URL).header("accept", "application/json").query(&[
+                ("region", g.region.as_str()),
+                ("gameId", g.game_id.as_str()),
+                ("createdAt", created.as_str()),
+                ("puuid", puuid.as_str()),
+                ("hl", "en_US"),
+            ]))
+            .await?;
+        let b = parse_build(&body)?;
+        debug!("pro build for {}: {} item events", g.key, b.as_ref().map_or(0, |b| b.events.len()));
+        Ok(b)
     }
 
     fn spawn_fetch(self: &Arc<Self>, key: FeedKey, cursor: Option<String>) {
