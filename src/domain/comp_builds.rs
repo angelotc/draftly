@@ -61,13 +61,15 @@ impl CompBuilds {
     }
 }
 
-/// Item name (normalized) -> Riot item id. Several ids can share a name (mode-specific copies);
-/// the lowest id is the Summoner's Rift one.
+/// Item name (normalized) -> Riot item id. Several ids can share a name (mode-specific copies,
+/// retired items such as the old consumable Stealth Ward 2056 next to the trinket 3340): the
+/// one buyable on Summoner's Rift wins, then the lowest id.
 pub fn item_ids_by_name(assets: &Assets) -> HashMap<String, i32> {
     let mut out: HashMap<String, i32> = HashMap::new();
     for (&id, it) in &assets.items {
+        let rank = |id: i32| (!assets.items[&id].on_rift, id);
         let e = out.entry(norm(&it.name)).or_insert(id);
-        if id < *e {
+        if rank(id) < rank(*e) {
             *e = id;
         }
     }

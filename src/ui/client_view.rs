@@ -22,6 +22,8 @@ pub enum DraftTab {
     Bans,
     Picks,
     Build,
+    /// Pro games on the champion you hover or locked; never the auto tab.
+    Pro,
     /// Idle views, reachable during the draft but never the auto tab.
     Explore,
     Review,
@@ -76,6 +78,7 @@ struct TabFlags {
     picks: bool,
     blind: bool,
     build: bool,
+    pro: bool,
     explore: bool,
 }
 
@@ -99,6 +102,7 @@ fn resolve_tabs(st: &mut ClientUiState, f: TabFlags) -> (Option<DraftTab>, Optio
             DraftTab::Bans => f.bans,
             DraftTab::Picks => f.picks,
             DraftTab::Build => f.build,
+            DraftTab::Pro => f.pro,
             DraftTab::Explore | DraftTab::Review => f.explore,
         };
         if !valid {
@@ -247,7 +251,7 @@ pub fn render_client(
 
     let (auto_tab, active_tab, pick_mode) = resolve_tabs(
         st,
-        TabFlags { bans: has_bans, picks: has_picks, blind: has_blind, build: has_build, explore: s.explore },
+        TabFlags { bans: has_bans, picks: has_picks, blind: has_blind, build: has_build, pro: s.pro.is_some(), explore: s.explore },
     );
 
     if auto_tab.is_some() {
@@ -265,6 +269,11 @@ pub fn render_client(
                             if has_build { "Build" } else { "Build · after lock-in" },
                             has_build,
                         ),
+                        (
+                            DraftTab::Pro,
+                            if s.pro.is_some() { "Pro builds" } else { "Pro builds · pick a champion" },
+                            s.pro.is_some(),
+                        ),
                         (DraftTab::Explore, "Explore", has_idle),
                         (DraftTab::Review, "Review", has_idle),
                     ];
@@ -280,11 +289,14 @@ pub fn render_client(
                         let is_auto = auto_tab == Some(tab);
                         ui.add_enabled_ui(enabled, |ui| {
                             let resp = ui.horizontal(|ui| {
-                                ui.label(
-                                    strong(lbl)
-                                        .size(12.0)
-                                        .strong()
-                                        .color(if active { TEXT } else if enabled { MUTED } else { DIM }),
+                                ui.add(
+                                    egui::Label::new(
+                                        strong(lbl)
+                                            .size(12.0)
+                                            .strong()
+                                            .color(if active { TEXT } else if enabled { MUTED } else { DIM }),
+                                    )
+                                    .selectable(false),
                                 );
                                 // Reserved on every tab so widths stay put when the auto tab moves.
                                 let (dot, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
@@ -401,6 +413,11 @@ pub fn render_client(
                                     st.build_pro = false;
                                     render_build(ui, b, &mut st.build, imgs);
                                 }
+                            }
+                        }
+                        DraftTab::Pro => {
+                            if let Some(t) = &s.pro {
+                                render_probuilds(ui, &ctl.probuilds, t, imgs);
                             }
                         }
                         DraftTab::Explore => render_explore(ui, ctl, &s.header.tier_id, &mut st.explore, imgs),
@@ -742,7 +759,7 @@ mod tests {
     use super::*;
 
     fn flags(bans: bool, picks: bool, blind: bool, build: bool) -> TabFlags {
-        TabFlags { bans, picks, blind, build, explore: true }
+        TabFlags { bans, picks, blind, build, pro: false, explore: true }
     }
 
     fn state() -> ClientUiState {

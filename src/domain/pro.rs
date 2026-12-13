@@ -294,19 +294,26 @@ fn pairs(
     out
 }
 
-/// `master + w * (pro - master)` with `w = share * g / (g + k)`, `g` being the pro games behind
-/// `pro`: a thin pro sample barely moves the value and a deep one approaches `share` of the gap.
+/// `master + w * (pro - master)` with `w = share * g / (g + k)`, `g` being the (recency-weighted)
+/// pro games behind `pro`: a thin pro sample barely moves the value and a deep one approaches
+/// `share` of the gap. Under `min_games` the pro value is ignored outright: a win rate from a
+/// handful of games is mostly noise (one game is 0 or 100%).
 fn shrunk(master: f64, pro: f64, g: u32, by: Blend) -> f64 {
     let g = g as f64;
+    if g < by.min_games {
+        return master;
+    }
     master + by.share * g / (g + by.k) * (pro - master)
 }
 
-/// The blend's two constants: the largest share of the Master+/pro gap pro data can close, and the
-/// shrinkage constant `k` (pro games at which half of that share is reached).
+/// The blend's constants: the largest share of the Master+/pro gap pro data can close, the
+/// shrinkage constant `k` (pro games at which half of that share is reached) and the fewest pro
+/// games a value needs to move at all.
 #[derive(Debug, Clone, Copy)]
 pub struct Blend {
     pub share: f64,
     pub k: f64,
+    pub min_games: f64,
 }
 
 /// `master` statistics pulled toward `pro` by the shrunk fixed share: the win rate, the average
@@ -442,7 +449,17 @@ mod tests {
         (a - b).abs() < 1e-3
     }
 
-    const BY: Blend = Blend { share: 0.25, k: 50.0 };
+    const BY: Blend = Blend { share: 0.25, k: 50.0, min_games: 0.0 };
+
+    #[test]
+    fn shrunk_ignores_pro_values_below_min_games() {
+        let by = Blend { share: 0.25, k: 200.0, min_games: 10.0 };
+        // One pro win must not move a 50% champion at all.
+        assert!(close(shrunk(50.0, 100.0, 1, by), 50.0));
+        assert!(close(shrunk(50.0, 100.0, 9, by), 50.0));
+        // 50 games: 0.25 * 50 / 250 = 5% of the gap.
+        assert!(close(shrunk(50.0, 60.0, 50, by), 50.5));
+    }
 
     #[test]
     fn blend_pulls_each_value_by_its_own_pro_games() {

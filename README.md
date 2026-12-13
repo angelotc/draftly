@@ -120,11 +120,12 @@ an option for details. Hover **+N more** to see additional items for a slot.
 
 ##### Pro games
 
-Switch the Build tab to **Pro games** to see recent solo-queue games of professional players on your
+Open the **Pro builds** tab in champ select (it turns on as soon as you hover a champion), or switch
+the Build tab to **Pro games** after lock-in, to see recent solo-queue games of professional players on your
 champion in your role, from op.gg. A summary of the loaded games (keystone, core items and more) sits
 above the list of games. Turn on the **vs opponent** filter to keep only games against your lane
 opponent's champion (it needs a known opponent), expand a game for its runes, spells, final items,
-KDA, CS and lane opponent, and use **Load more** for older games. An expanded game also loads its
+KDA, CS and lane opponent, and scroll down for older games (pages load as you reach the end). An expanded game also loads its
 **Item build** from op.gg: the purchase order grouped by game minute (repeat buys show a count, sold
 items are greyed with a red cross) and the skill level-up order. **Open on op.gg** jumps to the full
 page. The same panel is in the in-game overlay, and out of game in **Blind picks**: switch its side

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::domain::champions::norm;
 use crate::domain::comp_builds::{CompBuilds, CompGame};
 use crate::domain::ddragon::Assets;
-use crate::domain::probuilds::{MetaItem, ProBuild, ProMeta, clock};
+use crate::domain::probuilds::{ItemAction, ItemEvent, MetaItem, ProBuild, ProMeta, clock};
 use crate::domain::scoring::LANES;
 use crate::engine::controller::{CompLoad, Controller};
 use crate::engine::recommender::Recommender;
@@ -30,6 +30,8 @@ pub struct ProTabState {
     pub selected: Option<i32>,
     pub source: ProSource,
     pub expanded: Option<String>,
+    /// Competitive games drawn so far; grows as the list end scrolls into view.
+    comp_shown: usize,
     started: bool,
     /// Roles whose Master+ pool was asked for (to order the champions).
     pool_requested: std::collections::HashSet<String>,
@@ -43,6 +45,7 @@ impl Default for ProTabState {
             selected: None,
             source: ProSource::Solo,
             expanded: None,
+            comp_shown: COMP_PAGE,
             started: false,
             pool_requested: Default::default(),
         }
@@ -50,6 +53,8 @@ impl Default for ProTabState {
 }
 
 const CELL: Vec2 = Vec2::new(66.0, 78.0);
+/// Competitive games drawn at first and added per step while scrolling.
+const COMP_PAGE: usize = 20;
 
 pub fn render_pro_tab(ui: &mut Ui, ctl: &Arc<Controller>, st: &mut ProTabState, imgs: &mut ImageCache) {
     let Some(rec) = ctl.get_rec() else {
@@ -82,6 +87,7 @@ pub fn render_pro_tab(ui: &mut Ui, ctl: &Arc<Controller>, st: &mut ProTabState, 
             if role_pills(ui, &mut st.role) {
                 st.expanded = None;
                 st.selected = None;
+                st.comp_shown = COMP_PAGE;
             }
         });
     });
@@ -206,6 +212,7 @@ fn render_grid(
                     if resp.clicked() && !on {
                         st.selected = Some(c.id);
                         st.expanded = None;
+                        st.comp_shown = COMP_PAGE;
                     }
                 }
             });
@@ -305,7 +312,8 @@ fn render_comp_games(ui: &mut Ui, b: &CompBuilds, rec: &Recommender, st: &mut Pr
         .max_height(ui.available_height())
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
-            for g in games {
+            let total = games.len();
+            for g in games.into_iter().take(st.comp_shown) {
                 let open = st.expanded.as_deref() == Some(g.key.as_str());
                 if comp_row(ui, g, rec, imgs, open) {
                     st.expanded = if open { None } else { Some(g.key.clone()) };
@@ -313,6 +321,17 @@ fn render_comp_games(ui: &mut Ui, b: &CompBuilds, rec: &Recommender, st: &mut Pr
                 if open {
                     comp_detail(ui, g, rec, &name, imgs);
                 }
+            }
+            if st.comp_shown < total {
+                let r = ui
+                    .label(RichText::new(format!("Showing {} of {total}...", st.comp_shown)).size(10.5).color(DIM))
+                    .rect;
+                if ui.is_rect_visible(r) {
+                    st.comp_shown += COMP_PAGE;
+                    ui.ctx().request_repaint();
+                }
+            } else {
+                ui.label(RichText::new(format!("All {total} games shown.")).size(10.5).color(DIM));
             }
             ui.add_space(6.0);
         });
@@ -386,17 +405,23 @@ fn comp_detail(ui: &mut Ui, g: &CompGame, rec: &Recommender, champ_name: &str, i
             if let Some(o) = g.opponent_id {
                 ui.label(RichText::new(format!("Lane opponent: {}", rec.champs.name(o))).size(10.5).color(MUTED));
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                ui.label(RichText::new("Final").size(10.5).color(MUTED));
-                for &id in &g.items {
-                    item_icon(ui, imgs, &rec.assets, id, 20.0);
+            ui.add_space(2.0);
+            // Trinkets and Control Wards are bought all game and drown the path, so they are
+            // left out (op.gg does the same) and the wards counted in the heading instead.
+            const CONTROL_WARD: i32 = 2055;
+            let is_trinket = |id: i32| rec.assets.items.get(&id).is_some_and(|it| it.tags.iter().any(|t| t == "Trinket"));
+            let bought = |e: &&ItemEvent| e.action == ItemAction::Bought;
+            let wards = g.events.iter().filter(bought).filter(|e| e.item == CONTROL_WARD).count();
+            ui.horizontal(|ui| {
+                ui.label(strong("Item build").size(11.0).color(TEXT2));
+                if wards > 0 {
+                    let s = if wards == 1 { "" } else { "s" };
+                    ui.label(RichText::new(format!("{wards} control ward{s}")).size(10.5).color(MUTED));
                 }
             });
-            ui.add_space(2.0);
-            ui.label(strong("Item build").size(11.0).color(TEXT2));
+            let events: Vec<ItemEvent> = g.events.iter().filter(|e| e.item != CONTROL_WARD && !is_trinket(e.item)).cloned().collect();
             let build = ProBuild {
-                events: g.events.clone(),
+                events,
                 skills: Vec::new(),
                 items: meta_items(&rec.assets, g.events.iter().map(|e| e.item)),
             };

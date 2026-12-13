@@ -41,6 +41,8 @@ pub struct Item {
     pub tags: Vec<String>,
     pub into: Vec<i32>,
     pub plaintext: String,
+    /// Buyable on Summoner's Rift (Data Dragon `maps["11"]`).
+    pub on_rift: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -88,6 +90,7 @@ impl Assets {
                     .and_then(|x| x.as_str())
                     .unwrap_or("")
                     .to_string();
+                let on_rift = v.get("maps").and_then(|m| m.get("11")).and_then(|x| x.as_bool()).unwrap_or(false);
                 item_map.insert(
                     id,
                     Item {
@@ -98,6 +101,7 @@ impl Assets {
                         tags,
                         into,
                         plaintext,
+                        on_rift,
                     },
                 );
             }

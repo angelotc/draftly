@@ -630,7 +630,22 @@ impl Controller {
             None
         };
 
-        let mut pro = None;
+        // Pro games follow the champion you lock or, before that, the one you hover.
+        let my_champ = if ev.draft.my_locked != 0 {
+            ev.draft.my_locked
+        } else {
+            ev.draft.allies.iter().find(|s| s.is_me).map_or(0, |s| s.champion_id)
+        };
+        let pro = (my_champ != 0 && !ev.role.is_empty()).then(|| ProTarget {
+            champ: ChampRef::from_id(my_champ, &rec.champs),
+            role: ev.role.clone(),
+            opponent: ev
+                .lanes
+                .iter()
+                .find(|&(c, l)| *l == ev.role && ev.draft.enemies.contains(c))
+                .map(|(&c, _)| ChampRef::from_id(c, &rec.champs)),
+            region: cfg.probuilds_region.clone(),
+        });
         let build = if stage == Stage::Locked {
             let enemies: HashMap<String, i32> = ev
                 .lanes
@@ -640,13 +655,6 @@ impl Controller {
                 .collect();
             let mut sorted_e: Vec<(String, i32)> = enemies.iter().map(|(l, &c)| (l.clone(), c)).collect();
             sorted_e.sort();
-            // The lane opponent is the enemy placed in the user's role (inferred or set by hand).
-            pro = Some(ProTarget {
-                champ: ChampRef::from_id(ev.draft.my_locked, &rec.champs),
-                role: ev.role.clone(),
-                opponent: enemies.get(&ev.role).map(|&id| ChampRef::from_id(id, &rec.champs)),
-                region: cfg.probuilds_region.clone(),
-            });
             let key = (ev.draft.my_locked, ev.role.clone(), tier.clone(), sorted_e, Vec::new());
             if let Some((ck, bev)) = &build_cache
                 && *ck == key

@@ -205,6 +205,9 @@ fn render_empty(ui: &mut Ui, pb: &Arc<ProBuilds>, key: &FeedKey, feed: &Feed) {
     });
 }
 
+/// Pages load on their own while scrolling until this many games; then the Load more button.
+const AUTO_LOAD_MAX: usize = 200;
+
 fn render_footer(
     ui: &mut Ui,
     pb: &Arc<ProBuilds>,
@@ -224,7 +227,7 @@ fn render_footer(
                 shown.len(),
                 feed.rows.len(),
                 o.name,
-                if feed.has_more { " Load more pages to find more." } else { "" }
+                if feed.has_more { " Scroll down to load more." } else { "" }
             ))
             .size(10.5)
             .color(MUTED),
@@ -237,6 +240,12 @@ fn render_footer(
             ui.label(RichText::new("Could not load more.").size(11.0).color(NEG)).on_hover_text(err);
             if ui.button(RichText::new("Retry").size(11.0)).clicked() {
                 pb.retry(key);
+            }
+        } else if feed.has_more && feed.rows.len() < AUTO_LOAD_MAX {
+            // The end of the list is on screen: fetch the next page without a click.
+            let r = ui.label(RichText::new("Loading more...").size(11.0).color(MUTED)).rect;
+            if ui.is_rect_visible(r) {
+                pb.load_more(key);
             }
         } else if feed.has_more {
             if ui.button(RichText::new("Load more").size(11.0)).clicked() {
@@ -389,7 +398,8 @@ fn render_row(ui: &mut Ui, g: &ProGame, meta: &ProMeta, imgs: &mut ImageCache, o
                     let s = meta.spells.get(id);
                     icon(ui, imgs, s.map_or("Spell", |s| s.name.as_str()), s.map_or("", |s| s.icon.as_str()), ICON, "");
                 }
-                ui.add_space(2.0);
+            });
+            ui.horizontal_wrapped(|ui| {
                 for &id in &g.items {
                     item_icon(ui, imgs, meta, id, ICON);
                 }
@@ -438,23 +448,6 @@ fn render_detail(ui: &mut Ui, pb: &Arc<ProBuilds>, g: &ProGame, meta: &ProMeta, 
                         .color(MUTED),
                 );
             });
-            ui.horizontal(|ui| {
-                for id in &g.spells {
-                    let s = meta.spells.get(id);
-                    let name = s.map_or_else(|| format!("Spell {id}"), |s| s.name.clone());
-                    icon(ui, imgs, &name, s.map_or("", |s| s.icon.as_str()), 20.0, "");
-                    ui.label(RichText::new(name).size(11.0).color(TEXT2));
-                }
-            });
-
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                ui.label(RichText::new("Final").size(10.5).color(MUTED));
-                for &id in g.items.iter().chain((g.trinket != 0).then_some(&g.trinket)) {
-                    item_icon(ui, imgs, meta, id, 20.0);
-                }
-            });
-
             ui.add_space(2.0);
             ui.label(strong("Item build").size(11.0).color(TEXT2));
             match pb.build(g) {
@@ -585,21 +578,64 @@ fn path_item(ui: &mut Ui, imgs: &mut ImageCache, b: &ProBuild, meta: &ProMeta, a
     resp.on_hover_text(format!("{name}: {what} at {minute} min"));
 }
 
-/// Skill level-up order as letters, the ultimate highlighted.
+/// Skill level-up order as an op.gg style grid: one row per ability, one column per level,
+/// the level number in the cell where the point went, with the max order in the header.
 fn render_skills(ui: &mut Ui, skills: &[u8]) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        ui.label(RichText::new("Skills").size(10.5).color(MUTED));
-        for &s in skills.iter().take(18) {
-            let (letter, col) = match s {
-                1 => ("Q", TEXT2),
-                2 => ("W", TEXT2),
-                3 => ("E", TEXT2),
-                _ => ("R", ACCENT),
-            };
-            ui.label(strong(letter).size(10.5).color(col));
+    const CELL: f32 = 17.0;
+    const GAP: f32 = 2.0;
+    const LABEL_W: f32 = 16.0;
+    let levels = skills.len().min(18);
+    let skills = &skills[..levels];
+
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(strong("Skill order").size(11.0).color(TEXT2));
+        let order = max_order(skills);
+        if !order.is_empty() {
+            ui.label(RichText::new(format!("Max {}", order.join(" › "))).size(10.5).color(MUTED));
         }
     });
+
+    let w = LABEL_W + 18.0 * (CELL + GAP);
+    let h = 4.0 * (CELL + GAP);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    let p = ui.painter_at(rect);
+    for (row, (letter, s)) in [("Q", 1u8), ("W", 2), ("E", 3), ("R", 4)].into_iter().enumerate() {
+        let y = rect.top() + row as f32 * (CELL + GAP);
+        let ult = s == 4;
+        p.text(
+            egui::pos2(rect.left() + LABEL_W / 2.0 - 2.0, y + CELL / 2.0),
+            egui::Align2::CENTER_CENTER,
+            letter,
+            egui::FontId::proportional(10.5),
+            if ult { ACCENT } else { MUTED },
+        );
+        for col in 0..18 {
+            let cell = egui::Rect::from_min_size(egui::pos2(rect.left() + LABEL_W + col as f32 * (CELL + GAP), y), Vec2::splat(CELL));
+            if skills.get(col).is_some_and(|&k| k.clamp(1, 4) == s) {
+                p.rect_filled(cell, CornerRadius::same(3), if ult { NEG } else { ACCENT });
+                p.text(cell.center(), egui::Align2::CENTER_CENTER, (col + 1).to_string(), egui::FontId::proportional(10.0), BG2);
+            } else {
+                p.rect_filled(cell, CornerRadius::same(3), BG2);
+            }
+        }
+    }
+}
+
+/// Basic abilities in the order they were maxed: first to five points, then by points taken,
+/// then by who got the latest point (the one being levelled when the game ended, as op.gg
+/// does). Abilities never levelled are left out.
+fn max_order(skills: &[u8]) -> Vec<&'static str> {
+    let mut keys: Vec<(usize, std::cmp::Reverse<usize>, std::cmp::Reverse<usize>, &'static str)> = [(1u8, "Q"), (2, "W"), (3, "E")]
+        .into_iter()
+        .filter_map(|(s, name)| {
+            let at: Vec<usize> = skills.iter().enumerate().filter(|&(_, &k)| k == s).map(|(i, _)| i).collect();
+            let last = *at.last()?;
+            Some((at.get(4).copied().unwrap_or(usize::MAX), std::cmp::Reverse(at.len()), std::cmp::Reverse(last), name))
+        })
+        .collect();
+    keys.sort();
+    keys.into_iter().map(|k| k.3).collect()
 }
 
 fn open_url(url: &str) {
@@ -610,5 +646,22 @@ fn open_url(url: &str) {
     #[cfg(not(windows))]
     {
         let _ = url;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::max_order;
+
+    #[test]
+    fn max_order_follows_the_current_focus_when_nothing_is_maxed() {
+        // Mese's Lulu: E Q W E E R E W W W -> op.gg shows W > E > Q.
+        assert_eq!(max_order(&[3, 1, 2, 3, 3, 4, 3, 2, 2, 2]), ["W", "E", "Q"]);
+    }
+
+    #[test]
+    fn max_order_puts_the_first_maxed_ability_first() {
+        // Q maxed by level 9, then E, W left at one point.
+        assert_eq!(max_order(&[1, 3, 2, 1, 1, 4, 1, 3, 1, 3, 4, 3]), ["Q", "E", "W"]);
     }
 }

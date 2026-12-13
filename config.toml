@@ -69,7 +69,7 @@ auto_copy_link = false
 # Show/hide shortcut: ctrl/shift/alt + A-Z, 0-9 or F1-F12 (F-keys may be used alone).
 # Works from any window; the keystroke is not swallowed.
 [hotkeys]
-toggle = "ctrl+shift+l"
+toggle = "Shift+X"
 
 # Pro (GRID) data blended into the Master+ numbers. scripts/pro_aggregate.py writes the file;
 # an empty path means %LOCALAPPDATA%\league-analysis\pro\competitive.json. Without the file the
@@ -82,11 +82,14 @@ path = ""
 # only, 0.25 = a quarter of the way to the pro value.
 share = 0.25
 # Blend shrinkage constant: recency-weighted pro games at which a value has moved half of `share`. Raise it to
-# trust small pro samples less.
-k = 10.0
+# trust small pro samples less. A win rate from g games is uncertain by about 50/sqrt(g) points, so
+# small values let a few pro games swing a champion (k = 10 moved one by ~1 point on a single game).
+k = 200.0
+# Fewest recency-weighted pro games a value needs before the blend moves it at all.
+min_games = 10.0
 # Pro blind-pick safety: a champion's win rate when the pros picked it before their lane opponent,
 # minus 50 and shrunk by  g / (g + blind_k)  (g = weighted blind games), is added to its blind score
 # times blind_weight. The blind score is in win-rate points, so 0.25 turns a well-sampled +5 point
 # pro blind win rate into about +1. 0 = ignore pro blind picks.
 blind_weight = 0.25
-blind_k = 10.0
+blind_k = 200.0

@@ -268,6 +268,8 @@ pub struct ProConfig {
     /// Blend shrinkage constant: a value moves by `share * g / (g + k)` of the gap, `g` being the
     /// pro games behind it.
     pub k: f64,
+    /// Fewest (recency-weighted) pro games a value needs before the blend moves it at all.
+    pub min_games: f64,
     /// Score points per percentage point of pro blind-pick win rate over 50% (shrunk by
     /// `blind_k`). The blind score is in win-rate points; 0 ignores the pros' blind picks.
     pub blind_weight: f64,
@@ -280,16 +282,20 @@ impl Default for ProConfig {
         Self {
             path: String::new(),
             share: 0.25,
-            k: 10.0,
+            // A win rate from g games is uncertain by about 50/sqrt(g) points, against a few
+            // points of real difference between champions: k in the hundreds keeps that noise
+            // out (k = 10 let a single pro game move a champion by about 1 point).
+            k: 200.0,
+            min_games: 10.0,
             blind_weight: 0.25,
-            blind_k: 10.0,
+            blind_k: 200.0,
         }
     }
 }
 
 impl ProConfig {
     pub fn blend(&self) -> Blend {
-        Blend { share: self.share, k: self.k }
+        Blend { share: self.share, k: self.k, min_games: self.min_games }
     }
 
     pub fn resolve_path(&self) -> PathBuf {
