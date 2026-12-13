@@ -1509,6 +1509,11 @@ impl Controller {
     pub fn config_snapshot(&self) -> Config {
         self.state.lock().unwrap().cfg.clone()
     }
+
+    /// The op.gg region for pro games (`probuilds_region`), without cloning the whole config.
+    pub fn probuilds_region(&self) -> String {
+        self.state.lock().unwrap().cfg.probuilds_region.clone()
+    }
 }
 
 pub fn record_path_for(p: Option<PathBuf>) -> Option<PathBuf> {

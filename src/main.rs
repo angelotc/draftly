@@ -81,7 +81,7 @@ struct Cli {
     behind: String,
     #[arg(long)]
     screenshot: Option<PathBuf>,
-    /// Start the in-game overlay on the Pro games tab with the first game expanded (for screenshots).
+    /// Open the Pro games panels (in-game overlay and idle Blind picks) with the first game expanded (for screenshots).
     #[arg(long)]
     pro_games: bool,
     /// Capture the Settings window instead of the main panel.

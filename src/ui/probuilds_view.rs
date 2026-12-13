@@ -63,14 +63,14 @@ pub fn pro_switch(ui: &mut Ui, pro_active: &mut bool, build_label: &str) {
     });
 }
 
-/// `--pro-games`: open the in-game overlay on Pro games with the first game expanded.
+/// `--pro-games`: open the pro games panels (in game and idle) with the first game expanded.
 static START_ON_PRO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn start_on_pro_games() {
     START_ON_PRO.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn starts_on_pro() -> bool {
+pub fn starts_on_pro() -> bool {
     START_ON_PRO.load(std::sync::atomic::Ordering::Relaxed)
 }
 

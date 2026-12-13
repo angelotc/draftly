@@ -4,9 +4,10 @@ use tokio::sync::mpsc;
 
 use crate::domain::scoring::LANES;
 use crate::engine::controller::Controller;
-use crate::engine::views::{ExploreChampView, ExploreReportView};
+use crate::engine::views::{ExploreChampView, ExploreReportView, ProTarget};
 
 use crate::images::ImageCache;
+use crate::ui::probuilds_view::{pro_switch, render_probuilds};
 use crate::ui::theme::{ACCENT, BG, BG2, DIM, LINE, LINE2, MUTED, NEG, PANEL, POS, RAISED, TEXT, TEXT2, fmt_signed, strong, strong_font};
 
 pub struct ExploreUiState {
@@ -16,6 +17,8 @@ pub struct ExploreUiState {
     pub error: Option<String>,
     pub report: Option<ExploreReportView>,
     pub selected: Option<i32>,
+    /// The sidebar shows the selected champion's pro games instead of its blind details.
+    pub pro: bool,
     tx: mpsc::UnboundedSender<(String, String, Result<ExploreReportView, String>)>,
     rx: mpsc::UnboundedReceiver<(String, String, Result<ExploreReportView, String>)>,
     started: bool,
@@ -31,6 +34,7 @@ impl Default for ExploreUiState {
             error: None,
             report: None,
             selected: None,
+            pro: crate::ui::probuilds_view::starts_on_pro(),
             tx,
             rx,
             started: false,
@@ -204,7 +208,23 @@ pub fn render_explore(
     let mut side_ui = ui.new_child(egui::UiBuilder::new().id_salt("explore_sidebar").max_rect(sidebar));
     side_ui.set_clip_rect(sidebar.intersect(ui.clip_rect()));
     side_ui.set_width(side_w);
-    if let Some(sel) = rep.champs.iter().find(|c| Some(c.champ.id) == st.selected).or_else(|| rep.champs.first()) {
+    let sel = rep.champs.iter().find(|c| Some(c.champ.id) == st.selected).or_else(|| rep.champs.first());
+    pro_switch(&mut side_ui, &mut st.pro, "Details");
+    side_ui.add_space(4.0);
+    if st.pro {
+        // Pick the champion on the chart; the panel follows the selection and the role pill.
+        if let Some(sel) = sel {
+            let t = ProTarget {
+                champ: sel.champ.clone(),
+                role: st.role.clone(),
+                opponent: None,
+                region: ctl.probuilds_region(),
+            };
+            render_probuilds(&mut side_ui, &ctl.probuilds, &t, imgs);
+        }
+        return;
+    }
+    if let Some(sel) = sel {
         render_explore_detail(&mut side_ui, sel, med, imgs);
     }
     side_ui.add_space(8.0);

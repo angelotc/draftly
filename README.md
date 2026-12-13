@@ -127,7 +127,8 @@ opponent's champion (it needs a known opponent), expand a game for its runes, sp
 KDA, CS and lane opponent, and use **Load more** for older games. An expanded game also loads its
 **Item build** from op.gg: the purchase order grouped by game minute (repeat buys show a count, sold
 items are greyed with a red cross) and the skill level-up order. **Open on op.gg** jumps to the full
-page. The same panel is in the in-game overlay. Choose the region with `probuilds_region` (`kr`,
+page. The same panel is in the in-game overlay, and out of game in **Blind picks**: switch its side
+panel from **Details** to **Pro games** and pick a champion on the chart and a role. Choose the region with `probuilds_region` (`kr`,
 `euw` or `na`; `kr` by default).
 
 ### In game
