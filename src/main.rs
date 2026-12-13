@@ -103,6 +103,7 @@ struct Cli {
 enum ViewArg {
     Blind,
     Review,
+    Pro,
 }
 
 enum AppSignal {
@@ -400,6 +401,7 @@ impl eframe::App for CompanionApp {
                             && match self.client_ui.idle_view {
                                 IdleView::Blind => self.client_ui.explore.report.is_some(),
                                 IdleView::Review => self.client_ui.review.settled(),
+                                IdleView::ProBuilds => true,
                             }))
                         && (c.stage != crate::domain::state::Stage::Locked || c.build.is_some())
             );
@@ -1056,6 +1058,7 @@ fn main() {
         app.client_ui.idle_view = match v {
             ViewArg::Blind => IdleView::Blind,
             ViewArg::Review => IdleView::Review,
+            ViewArg::Pro => IdleView::ProBuilds,
         };
     }
     if let Err(e) = eframe::run_native(PANEL_TITLE, native_options, Box::new(|cc| {

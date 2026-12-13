@@ -19,7 +19,13 @@ champion -> {games, n, blind_games (picked before its lane opponent), blind_n, b
 0-100 in those blind games, null when blind_games is under 0.01), first_round (share 0-1 of its picks
 inside the first six picks of the draft)}.
 
-    uv run --with zstandard python scripts/pro_aggregate.py [--data-dir DIR] [--out FILE] [--half-life DAYS]
+    uv run --with zstandard python scripts/pro_aggregate.py [--data-dir DIR] [--out FILE] [--builds-out FILE] [--half-life DAYS]
+
+The same run also writes ``builds.json`` (``--builds-out``): one entry per player per kept game with
+the final items and the timed buy and sell events, undos applied. An item event's in-game second is
+the game clock its envelope's ``seriesState`` carries (it matches the tracked game-clock events to
+within a second, so pauses are already accounted for); the item's name is the event target's name,
+else looked up by item UUID in the full series states.
 
 Needs Python 3.10+. Run it with uv (not pip): ``--with zstandard`` provides the zstd decoder.
 """
@@ -31,6 +37,7 @@ import io
 import json
 import math
 import os
+import re
 import statistics
 import sys
 from collections import Counter, defaultdict
@@ -406,6 +413,121 @@ def build_document(
     }
 
 
+BUY_EVENTS = {"player-purchased-item": ("buy", False), "player-!purchased-item": ("buy", True),
+              "player-sold-item": ("sell", False), "player-!sold-item": ("sell", True)}
+ITEM_MARKERS = (b'-purchased-item"', b'-sold-item"')
+
+
+def item_names(state: dict | None, names: dict) -> None:
+    """Add every inventory item's UUID -> name of a series state to `names`."""
+    for game in (state or {}).get("games") or []:
+        for team in game.get("teams") or []:
+            for p in team.get("players") or []:
+                for item in (p.get("inventory") or {}).get("items") or []:
+                    if item.get("id") and item.get("name"):
+                        names[item["id"]] = item["name"]
+
+
+def read_builds(path: Path):
+    """Item events of one feed: ({(game id, player id): [[second, action, name]]}, drop counters).
+
+    A second is the integer game clock of the event's own seriesState. Undone events (`!`) remove
+    the latest matching earlier event of the same player, item and action.
+    """
+    names: dict[str, str] = {}
+    raw = []  # (game id, player id, action, undo, uuid, name hint, second)
+    drops = Counter()
+    with open(path, "rb") as fh:
+        stream = io.BufferedReader(zstandard.ZstdDecompressor().stream_reader(fh), buffer_size=1 << 20)
+        for line in stream:
+            if any(marker in line for marker in FULL_STATE):
+                for event in json.loads(line).get("events") or []:
+                    item_names(event.get("seriesState"), names)
+            if not any(marker in line for marker in ITEM_MARKERS + (b'-!purchased-item"', b'-!sold-item"')):
+                continue
+            for event in json.loads(line).get("events") or []:
+                kind = BUY_EVENTS.get(event.get("type"))
+                actor = event.get("actor") or {}
+                if kind is None or actor.get("type") != "player":
+                    continue
+                target = event.get("target") or {}
+                games = (event.get("seriesState") or {}).get("games") or []
+                game = games[0] if games else {}
+                second = (game.get("clock") or {}).get("currentSeconds")
+                if not game.get("id") or second is None:
+                    drops["no game or clock"] += 1
+                    continue
+                hint = (target.get("state") or {}).get("name") or (target.get("stateDelta") or {}).get("name")
+                raw.append((game["id"], actor.get("id"), kind[0], kind[1], target.get("id"), hint, max(0, int(second))))
+    events = defaultdict(list)
+    for gid, pid, action, undo, uuid, hint, second in raw:
+        name = hint or names.get(uuid)
+        if not name:
+            drops["unknown item"] += 1
+            continue
+        mine = events[(gid, pid)]
+        if undo:
+            for i in range(len(mine) - 1, -1, -1):
+                if mine[i][1] == action and mine[i][2] == name:
+                    del mine[i]
+                    break
+            else:
+                drops["undo without match"] += 1
+        else:
+            mine.append([second, action, name])
+    return events, drops
+
+
+def short_patch(*candidates: str) -> str:
+    """The first candidate that reads like a patch, as major.minor."""
+    for text in candidates:
+        m = re.match(r"\s*(\d+)\.(\d+)", text or "")
+        if m:
+            return f"{m.group(1)}.{m.group(2)}"
+    return ""
+
+
+def build_entries(game: dict, row: dict, at: datetime, league: str, events: dict, samples: dict) -> list[dict]:
+    """The ten per-player build entries of one kept game (its roles were already resolved)."""
+    gid = row["game_id"]
+    teams = []
+    for team in game["teams"]:
+        players = team_players(team, gid, samples)
+        order, _ = assign_roles(players)
+        teams.append((team, {role: team["players"][i] for role, i in zip(ROLES, order)}))
+    entries = []
+    for n, (team, roles) in enumerate(teams):
+        other = teams[1 - n][1]
+        for role in ROLES:
+            p = roles[role]
+            items = []
+            for item in (p.get("inventory") or {}).get("items") or []:
+                if item.get("name") and (item.get("equipped") or 0) > 0 and item["name"] not in items:
+                    items.append(item["name"])
+            timeline = sorted(events.get((gid, p.get("id")), []), key=lambda e: e[0])
+            entries.append({
+                "series_id": row["series_id"],
+                "game_id": gid,
+                "date": at.strftime("%Y-%m-%d"),
+                "started_ms": int(at.timestamp() * 1000),
+                "league": league,
+                "patch": short_patch((game.get("titleVersion") or {}).get("name"), row.get("patch")),
+                "length_secs": int((game.get("clock") or {}).get("currentSeconds") or 0),
+                "player": p.get("name") or "",
+                "team": team.get("name") or "",
+                "champion": ((p.get("character") or {}).get("name") or "").strip(),
+                "role": role,
+                "win": bool(team.get("won")),
+                "opponent": ((other[role].get("character") or {}).get("name") or "").strip(),
+                "kills": int(p.get("kills") or 0),
+                "deaths": int(p.get("deaths") or 0),
+                "assists": int(p.get("killAssistsGiven") or 0),
+                "items": items,
+                "events": timeline,
+            })
+    return entries
+
+
 def main(argv: list[str] | None = None) -> int:
     sys.stdout.reconfigure(errors="replace")
     sys.stderr.reconfigure(errors="replace")
@@ -417,6 +539,7 @@ def main(argv: list[str] | None = None) -> int:
         help="GRID snapshot directory ($STL_DATA_DIR, else ../stl-hackathon-2026-grid-starter next to the repo)",
     )
     ap.add_argument("--out", help="output file (default %%LOCALAPPDATA%%\\league-analysis\\pro\\competitive.json)")
+    ap.add_argument("--builds-out", help="builds output file (default builds.json next to the --out file)")
     ap.add_argument(
         "--half-life",
         type=float,
@@ -450,13 +573,19 @@ def main(argv: list[str] | None = None) -> int:
     drafted = []  # per kept game with a usable draft: (picks in order, winning side, recency weight)
     draft_skipped = Counter()
     used = []  # start times of kept games
+    build_rows = []  # per kept game: (final game, games.csv row, start, series id)
+    build_events = {}  # series id -> {(game id, player id): [[second, action, item]]}
+    build_drops = Counter()
+    samples_by_series = {}
     for sid in sorted(by_series, key=int):
         feed = data_dir / "lol" / f"events_{sid}_grid.jsonl.zst"
         if not feed.is_file():
             dropped["feed missing"] += len(by_series[sid])
             continue
         state, samples = read_feed(feed)
+        samples_by_series[sid] = samples
         final = {g.get("id"): g for g in ((state or {}).get("games") or [])}
+        series_kept = False
         for at, row in by_series[sid]:
             game = final.get(row["game_id"])
             result = game_sides(game, row["game_id"], samples)
@@ -466,13 +595,19 @@ def main(argv: list[str] | None = None) -> int:
                 weight = recency_weight(at, newest, args.half_life)
                 weighted.append((result, weight))
                 used.append(at)
+                build_rows.append((game, row, at))
+                series_kept = True
                 picks = draft_order(game, result)
                 if isinstance(picks, str):
                     draft_skipped[picks] += 1
                 else:
                     drafted.append((picks, 0 if result[0][1] else 1, weight))
+        if series_kept:
+            build_events[sid], drops = read_builds(feed)
+            build_drops.update(drops)
 
     leagues = Counter()
+    names = {}
     series_csv = data_dir / "lol" / "series.csv"
     if series_csv.is_file():
         with open(series_csv, encoding="utf-8", newline="") as fh:
@@ -503,6 +638,30 @@ def main(argv: list[str] | None = None) -> int:
     tmp.write_text(json.dumps(doc, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     os.replace(tmp, out)
     print(f"Wrote {out} ({out.stat().st_size / 1024:.1f} KB)")
+
+    entries = []
+    for game, row, at in sorted(build_rows, key=lambda r: r[2], reverse=True):
+        entries += build_entries(
+            game, row, at, names.get(row["series_id"], ""), build_events[row["series_id"]],
+            samples_by_series[row["series_id"]],
+        )
+    kept_events = sum(len(e["events"]) for e in entries)
+    drop_text = ", ".join(f"{reason} {n}" for reason, n in build_drops.most_common()) or "none"
+    builds = {
+        "schema": SCHEMA,
+        "generated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "games": entries,
+    }
+    builds_out = Path(args.builds_out or (out.with_name("builds.json") if args.out else default_out().with_name("builds.json")))
+    builds_out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = builds_out.with_name(builds_out.name + ".tmp")
+    tmp.write_text(json.dumps(builds, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    os.replace(tmp, builds_out)
+    print(
+        f"Builds: {len(build_rows)} games, {len(entries)} players, {kept_events} item events kept, "
+        f"dropped ({drop_text})"
+    )
+    print(f"Wrote {builds_out} ({builds_out.stat().st_size / 1024:.1f} KB)")
     return 0
 
 

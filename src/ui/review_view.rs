@@ -19,6 +19,7 @@ pub enum IdleView {
     #[default]
     Blind,
     Review,
+    ProBuilds,
 }
 
 /// "For you" badges saturate at this many points, like the website review.
@@ -122,7 +123,7 @@ impl ReviewUiState {
     }
 }
 
-/// Segmented toggle between the blind-pick chart and the draft review (same look as the role pill).
+/// Segmented toggle between the blind-pick chart, the draft review and the pro builds (same look as the role pill).
 pub fn idle_toggle(ui: &mut Ui, view: &mut IdleView) -> bool {
     let mut changed = false;
     egui::Frame::new()
@@ -133,7 +134,7 @@ pub fn idle_toggle(ui: &mut Ui, view: &mut IdleView) -> bool {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                for (v, label) in [(IdleView::Blind, "Blind picks"), (IdleView::Review, "Draft review")] {
+                for (v, label) in [(IdleView::Blind, "Blind picks"), (IdleView::Review, "Draft review"), (IdleView::ProBuilds, "Pro builds")] {
                     let on = *view == v;
                     let btn = egui::Button::new(
                         RichText::new(label).size(11.5).strong().color(if on { BG } else { MUTED }),

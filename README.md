@@ -131,6 +131,15 @@ page. The same panel is in the in-game overlay, and out of game in **Blind picks
 panel from **Details** to **Pro games** and pick a champion on the chart and a role. Choose the region with `probuilds_region` (`kr`,
 `euw` or `na`; `kr` by default).
 
+##### Pro builds
+
+The idle panel's **Pro builds** tab lists every champion for a role, most played first (with its
+competitive game count), with a search box. Click one to see its builds: **Solo queue** is the op.gg
+panel above, and **Competitive** lists the pro league games from the GRID data with player, team,
+league, KDA, final items and, when expanded, the timed item build. Competitive needs the
+`builds.json` that `scripts/pro_aggregate.py` writes next to the pro aggregate (see
+[Pro data](#pro-data)); it stays on your computer.
+
 ### In game
 
 <img src="docs/views/ingame.png" width="592" alt="In game: your build beside all 10 players">
@@ -186,7 +195,7 @@ pip install zstandard
 git clone --filter=blob:none --no-checkout https://github.com/cloud9esports/stl-hackathon-2026-grid-starter ../stl-hackathon-2026-grid-starter
 git -C ../stl-hackathon-2026-grid-starter sparse-checkout set lol meta
 git -C ../stl-hackathon-2026-grid-starter checkout
-python scripts/pro_aggregate.py        # writes %LOCALAPPDATA%\league-analysis\pro\competitive.json
+python scripts/pro_aggregate.py        # writes competitive.json and builds.json in %LOCALAPPDATA%\league-analysis\pro\
 ```
 
 The script takes the last 90 days ending at the newest game (`--days`), every league, infers each

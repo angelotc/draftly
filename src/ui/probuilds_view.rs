@@ -525,7 +525,7 @@ const PATH_ICON: f32 = 22.0;
 
 /// The purchase order grouped by minute, op.gg style: `[items] › [items] › ...` with the minute
 /// under each group, a count on repeated buys and sold items greyed with a red cross.
-fn render_build_path(ui: &mut Ui, b: &ProBuild, meta: &ProMeta, imgs: &mut ImageCache) {
+pub(crate) fn render_build_path(ui: &mut Ui, b: &ProBuild, meta: &ProMeta, imgs: &mut ImageCache) {
     let steps = build_steps(&b.events);
     if steps.is_empty() {
         ui.label(RichText::new("No purchases recorded.").size(10.5).color(DIM));

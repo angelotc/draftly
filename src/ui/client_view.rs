@@ -11,6 +11,7 @@ use crate::images::ImageCache;
 use crate::ui::bans_view::render_bans;
 use crate::ui::build_view::{BuildUiState, render_build};
 use crate::ui::explore_view::{ExploreUiState, render_explore};
+use crate::ui::pro_tab::{ProTabState, render_pro_tab};
 use crate::ui::probuilds_view::{pro_switch, render_probuilds};
 use crate::ui::picks_view::{PicksUiState, render_best_picks, render_blind_picks};
 use crate::ui::review_view::{IdleView, ReviewUiState, idle_toggle, render_review};
@@ -46,6 +47,7 @@ pub struct ClientUiState {
     pub explore: ExploreUiState,
     pub idle_view: IdleView,
     pub review: ReviewUiState,
+    pub pro_tab: ProTabState,
 }
 
 impl Default for ClientUiState {
@@ -63,6 +65,7 @@ impl Default for ClientUiState {
             explore: ExploreUiState::default(),
             idle_view: IdleView::default(),
             review: ReviewUiState::default(),
+            pro_tab: ProTabState::default(),
         }
     }
 }
@@ -422,6 +425,7 @@ pub fn render_client(
                     match st.idle_view {
                         IdleView::Blind => render_explore(ui, ctl, &s.header.tier_id, &mut st.explore, imgs),
                         IdleView::Review => render_review(ui, ctl, &mut st.review, imgs),
+                        IdleView::ProBuilds => render_pro_tab(ui, ctl, &mut st.pro_tab, imgs),
                     }
                 }
             });

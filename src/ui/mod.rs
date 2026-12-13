@@ -4,6 +4,7 @@ pub mod client_view;
 pub mod explore_view;
 pub mod game_view;
 pub mod picks_view;
+pub mod pro_tab;
 pub mod probuilds_view;
 pub mod review_view;
 pub mod settings_view;

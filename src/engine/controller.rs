@@ -19,7 +19,9 @@ use crate::data::lcu::{LcuClient, read_lockfile};
 use crate::data::lcu_data::{Mastery, fetch_mastery, sync_history};
 use crate::data::live::{GameRecorder, LiveClient};
 use crate::data::opgg::OpGG;
+use crate::data::pro::load_comp_builds;
 use crate::data::probuilds::ProBuilds;
+use crate::domain::comp_builds::CompBuilds;
 use crate::data::players::{PlayerClient, game_refs, load_all, region};
 use crate::data::store::Store;
 use crate::data::stream::{LiveStreamer, StreamDraftPayload};
@@ -98,6 +100,8 @@ pub struct Controller {
     pub rec: Mutex<Option<Arc<Recommender>>>,
     pub streamer: Arc<LiveStreamer>,
     pub probuilds: Arc<ProBuilds>,
+    /// Competitive (GRID) builds, loaded the first time the Pro builds tab asks for them.
+    comp_builds: Mutex<CompLoad>,
     state: Mutex<InnerState>,
     live_client: tokio::sync::Mutex<Option<LiveClient>>,
     screen_tx: watch::Sender<ScreenUpdate>,
@@ -105,6 +109,16 @@ pub struct Controller {
     pub on_repaint: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     pub lockfile_watch: Arc<tokio::sync::RwLock<String>>,
     backfill: tokio::sync::Mutex<()>,
+}
+
+/// Where the competitive builds stand.
+#[derive(Clone)]
+pub enum CompLoad {
+    NotLoaded,
+    Loading,
+    Ready(Arc<CompBuilds>),
+    /// No file, or an unusable one: why, for the panel.
+    Unavailable(String),
 }
 
 /// Header for `role` at `tier`: the tier's label and the window of data behind it.
@@ -138,6 +152,7 @@ impl Controller {
             rec: Mutex::new(None),
             streamer: Arc::new(LiveStreamer::new()),
             probuilds: Arc::new(ProBuilds::new()),
+            comp_builds: Mutex::new(CompLoad::NotLoaded),
             state: Mutex::new(InnerState {
                 cfg,
                 session: Session::default(),
@@ -1511,6 +1526,45 @@ impl Controller {
     }
 
     /// The op.gg region for pro games (`probuilds_region`), without cloning the whole config.
+    /// The competitive builds; starts loading them (off the UI thread) the first time.
+    pub fn comp_builds(self: &Arc<Self>, ctx: &egui::Context) -> CompLoad {
+        let Some(rec) = self.get_rec() else { return CompLoad::Loading };
+        {
+            let mut st = self.comp_builds.lock().unwrap();
+            if !matches!(*st, CompLoad::NotLoaded) {
+                return st.clone();
+            }
+            *st = CompLoad::Loading;
+        }
+        let path = rec.cfg.read().unwrap().pro.resolve_path().with_file_name("builds.json");
+        let this = Arc::clone(self);
+        let ctx = ctx.clone();
+        tokio::task::spawn_blocking(move || {
+            let state = if path.is_file() {
+                match load_comp_builds(&path, &rec.champs, &rec.assets) {
+                    Ok(b) => {
+                        if !b.skipped_items.is_empty() {
+                            warn!("competitive builds: items Data Dragon does not know: {}", b.skipped_items.join(", "));
+                        }
+                        CompLoad::Ready(Arc::new(b))
+                    }
+                    Err(e) => {
+                        warn!("competitive builds unusable: {e}");
+                        CompLoad::Unavailable(e)
+                    }
+                }
+            } else {
+                CompLoad::Unavailable(format!(
+                    "No competitive builds at {}. Run scripts/pro_aggregate.py to make them.",
+                    path.display()
+                ))
+            };
+            *this.comp_builds.lock().unwrap() = state;
+            ctx.request_repaint();
+        });
+        CompLoad::Loading
+    }
+
     pub fn probuilds_region(&self) -> String {
         self.state.lock().unwrap().cfg.probuilds_region.clone()
     }
