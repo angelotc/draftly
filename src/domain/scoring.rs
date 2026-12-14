@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+use super::champions::Champions;
+use super::comp::{CompConfig, CompReason, CompSummary, effective_comp_weight, score_comp_fit};
 use super::config::{ComfortConfig, RoleWeights};
 
 pub const LANES: &[&str] = &["top", "jungle", "middle", "bottom", "support"];
@@ -64,10 +66,28 @@ pub struct Contribution {
     pub tentative: bool,
 }
 
+/// Optional draft-wide champion & config context used to compute team-comp fit alongside
+/// statistical matchups.
+#[derive(Debug, Clone, Copy)]
+pub struct CompInput<'a> {
+    pub role: &'a str,
+    pub champs: &'a Champions,
+    pub cfg: &'a CompConfig,
+}
+
 #[derive(Debug, Clone)]
 pub struct Recommendation {
     pub champion_id: i32,
+    /// Combined score: `stats_score + comp_weight * comp_score`.
     pub score: f64,
+    /// Pure empirical statistical score: `base + Σ vs + Σ with + comfort`.
+    pub stats_score: f64,
+    /// Pure structural team-comp trait fit (`[-cap, +cap]`, zero overlap with `With` synergies).
+    pub comp_score: f64,
+    /// Effective draft-stage & role-scaled weight applied to `comp_score` (0.0 when off or board empty).
+    pub comp_weight: f64,
+    pub comp_reasons: Vec<CompReason>,
+    pub comp_after: Option<CompSummary>,
     pub base: f64,
     pub contributions: Vec<Contribution>,
 }
@@ -139,11 +159,27 @@ pub fn recommend(
     avg_wr: f64,
     tentative_factor: f64,
     comfort: Option<&HashMap<i32, Comfort>>,
+    comp: Option<CompInput<'_>>,
 ) -> Vec<Recommendation> {
+    let ally_slots: Vec<(i32, &str)> = allies
+        .iter()
+        .filter(|(_, (cid, _))| *cid != 0)
+        .map(|(l, (cid, _))| (*cid, l.as_str()))
+        .collect();
+    let enemy_slots: Vec<(i32, &str)> = enemies
+        .iter()
+        .filter(|(_, cid)| **cid != 0)
+        .map(|(l, cid)| (*cid, l.as_str()))
+        .collect();
+    let has_comp_ctx = !ally_slots.is_empty() || !enemy_slots.is_empty();
+
     let mut recs = Vec::with_capacity(candidates.len());
     for &s in candidates {
         let base = shrink(s.wr - s.avg_wr.unwrap_or(avg_wr), s.games as f64, k) * weights.base;
         let mut contribs = Vec::new();
+        let mut vs_sum = 0.0;
+        let mut with_sum = 0.0;
+        let mut comfort_sum = 0.0;
 
         for (lane, &cid) in enemies {
             let Some(pair) = s.matchups.get(lane).and_then(|m| m.get(&cid)) else {
@@ -152,6 +188,7 @@ pub fn recommend(
             let delta = pair.delta.unwrap_or(pair.wr - s.wr);
             let ew = weights.enemy.get(lane).copied().unwrap_or(0.0);
             let w = shrink(delta, pair.games as f64, k) * ew;
+            vs_sum += w;
             contribs.push(Contribution {
                 label: "vs".to_string(),
                 champion_id: cid,
@@ -173,6 +210,7 @@ pub fn recommend(
             if tent {
                 w *= tentative_factor;
             }
+            with_sum += w;
             contribs.push(Contribution {
                 label: "with".to_string(),
                 champion_id: cid,
@@ -185,13 +223,48 @@ pub fn recommend(
         }
 
         if let Some(cmap) = comfort {
-            contribs.extend(comfort_terms(s, cmap.get(&s.champion_id), &weights.comfort));
+            let terms = comfort_terms(s, cmap.get(&s.champion_id), &weights.comfort);
+            comfort_sum += terms.iter().map(|c| c.weighted).sum::<f64>();
+            contribs.extend(terms);
         }
 
-        let score = base + contribs.iter().map(|c| c.weighted).sum::<f64>();
+        let stats_score = base + vs_sum + with_sum + comfort_sum;
+        let (comp_score, comp_reasons, comp_after, comp_weight) = match comp {
+            Some(ci) if has_comp_ctx => {
+                let fit = score_comp_fit(
+                    s.champion_id,
+                    ci.role,
+                    &ally_slots,
+                    &enemy_slots,
+                    ci.champs,
+                    ci.cfg,
+                );
+                let w = effective_comp_weight(ci.cfg.weight, ally_slots.len(), enemy_slots.len(), ci.role);
+                (fit.score, fit.reasons, Some(fit.after), w)
+            }
+            Some(ci) => {
+                let fit = score_comp_fit(
+                    s.champion_id,
+                    ci.role,
+                    &ally_slots,
+                    &enemy_slots,
+                    ci.champs,
+                    ci.cfg,
+                );
+                (0.0, Vec::new(), Some(fit.after), 0.0)
+            }
+            None => (0.0, Vec::new(), None, 0.0),
+        };
+        let score = stats_score + comp_weight * comp_score;
+
         recs.push(Recommendation {
             champion_id: s.champion_id,
             score,
+            stats_score,
+            comp_score,
+            comp_weight,
+            comp_reasons,
+            comp_after,
             base,
             contributions: contribs,
         });
@@ -221,13 +294,23 @@ impl Default for BlindConfig {
 #[derive(Debug, Clone)]
 pub struct Blind {
     pub champion_id: i32,
+    /// Combined blind score: `stats_score + comp_weight * comp_score`.
     pub score: f64,
+    /// Pure empirical blind score: `base + blind_risk + synergy + comfort`.
+    pub stats_score: f64,
+    /// Champion base strength + personal comfort (displayed in detailed blind table).
+    pub strength: f64,
     pub value: f64,
     pub mean: f64,
     pub tail: f64,
     pub coverage: f64,
     pub counters: Vec<(i32, f64, u32)>,
+    /// Empirical ally synergy (`Σ with`).
     pub synergy: f64,
+    /// Pure structural team-comp trait fit (`[-cap, +cap]`).
+    pub comp_score: f64,
+    pub comp_weight: f64,
+    pub comp_reasons: Vec<CompReason>,
     pub comfort: f64,
     pub known_tail: f64,
     /// The pros' blind-pick record for this champion, already counted in `score` and `value`.
@@ -308,12 +391,17 @@ pub fn blind_safety(
     Some(Blind {
         champion_id: s.champion_id,
         score: base + value,
+        stats_score: base + value,
+        strength: base,
         value,
         mean,
         tail: worst,
         coverage: cov,
         counters,
         synergy: 0.0,
+        comp_score: 0.0,
+        comp_weight: 0.0,
+        comp_reasons: Vec::new(),
         comfort: 0.0,
         known_tail: known,
         pro: None,
@@ -803,7 +891,7 @@ mod tests {
         b.matchups.insert("support".into(), HashMap::from([(99, Pair::new(55.0, 5000))]));
         let c = stats(3, 51.0, 10000);
         let enemies = HashMap::from([("support".into(), 99)]);
-        let recs = recommend(&[&a, &b, &c], &HashMap::new(), &enemies, &w, 500.0, 50.0, 0.5, None);
+        let recs = recommend(&[&a, &b, &c], &HashMap::new(), &enemies, &w, 500.0, 50.0, 0.5, None, None);
         let ids: Vec<i32> = recs.iter().map(|r| r.champion_id).collect();
         assert_eq!(ids, vec![2, 1, 3]);
         assert!(recs[1].contributions.is_empty());
@@ -817,7 +905,7 @@ mod tests {
         let mut big = stats(2, 50.0, 10000);
         big.matchups.insert("support".into(), HashMap::from([(9, Pair::new(56.0, 5000))]));
         let enemies = HashMap::from([("support".into(), 9)]);
-        let recs = recommend(&[&tiny, &big], &HashMap::new(), &enemies, &w, 500.0, 50.0, 0.5, None);
+        let recs = recommend(&[&tiny, &big], &HashMap::new(), &enemies, &w, 500.0, 50.0, 0.5, None, None);
         assert_eq!(recs[0].champion_id, 2);
     }
 
@@ -826,8 +914,8 @@ mod tests {
         let w = default_weights("support");
         let mut s = stats(1, 50.0, 10000);
         s.synergies.insert("bottom".into(), HashMap::from([(7, Pair::new(54.0, 2000))]));
-        let firm = &recommend(&[&s], &HashMap::from([("bottom".into(), (7, false))]), &HashMap::new(), &w, 500.0, 50.0, 0.5, None)[0];
-        let tent = &recommend(&[&s], &HashMap::from([("bottom".into(), (7, true))]), &HashMap::new(), &w, 500.0, 50.0, 0.5, None)[0];
+        let firm = &recommend(&[&s], &HashMap::from([("bottom".into(), (7, false))]), &HashMap::new(), &w, 500.0, 50.0, 0.5, None, None)[0];
+        let tent = &recommend(&[&s], &HashMap::from([("bottom".into(), (7, true))]), &HashMap::new(), &w, 500.0, 50.0, 0.5, None, None)[0];
         assert!(((tent.score - tent.base) - (firm.score - firm.base) * 0.5).abs() < 1e-9);
         assert!(tent.contributions[0].tentative);
     }
@@ -857,5 +945,51 @@ mod tests {
         let mut vals: Vec<i32> = res.values().copied().collect();
         vals.sort();
         assert_eq!(vals, vec![1, 2]);
+    }
+
+    #[test]
+    fn recommend_combines_stats_and_comp_fit() {
+        let data = serde_json::json!({
+            "data": {
+                "Malphite": {"key": "54",  "id": "Malphite", "name": "Malphite", "info": {"attack": 5, "magic": 7}, "tags": ["Tank", "Fighter"]},
+                "MasterYi": {"key": "11",  "id": "MasterYi", "name": "Master Yi","info": {"attack": 10,"magic": 2}, "tags": ["Assassin", "Fighter"]},
+                "Zed":      {"key": "238", "id": "Zed",      "name": "Zed",      "info": {"attack": 9, "magic": 2}, "tags": ["Assassin"]},
+                "Khazix":   {"key": "121", "id": "Khazix",   "name": "Kha'Zix",  "info": {"attack": 9, "magic": 3}, "tags": ["Assassin"]},
+                "Lucian":   {"key": "236", "id": "Lucian",   "name": "Lucian",   "info": {"attack": 8, "magic": 5}, "tags": ["Marksman"]},
+                "Darius":   {"key": "122", "id": "Darius",   "name": "Darius",   "info": {"attack": 9, "magic": 1}, "tags": ["Fighter", "Tank"]}
+            }
+        });
+        let champs = Champions::from_json(&data, "16.24.1");
+        let w = default_weights("top");
+        let malph = stats(54, 50.0, 10000);
+        let mut yi = stats(11, 51.0, 10000); // slightly better raw lane base
+        yi.matchups.insert("top".into(), HashMap::from([(122, Pair::with_delta(51.0, 5000, 0.5))]));
+        let allies = HashMap::from([
+            ("middle".into(), (238, false)),
+            ("jungle".into(), (121, false)),
+            ("bottom".into(), (236, false)),
+        ]);
+        let enemies = HashMap::from([("top".into(), 122)]);
+        let comp_cfg = CompConfig::default();
+        let recs = recommend(
+            &[&malph, &yi],
+            &allies,
+            &enemies,
+            &w,
+            500.0,
+            50.0,
+            0.5,
+            None,
+            Some(CompInput { role: "top", champs: &champs, cfg: &comp_cfg }),
+        );
+        for r in &recs {
+            let expected = r.stats_score + r.comp_weight * r.comp_score;
+            assert!((r.score - expected).abs() < 1e-9, "score must equal stats + w*comp");
+            assert!(r.comp_weight > 0.0, "comp_weight must be positive");
+        }
+        // Malphite fills frontline + engage + AP + CC in an all-AD squishy comp -> wins overall
+        assert_eq!(recs[0].champion_id, 54);
+        assert!(recs[0].comp_score > recs[1].comp_score);
+        assert!(recs[1].stats_score > recs[0].stats_score);
     }
 }

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, Table, Value};
 use tracing::warn;
 
+use super::comp::CompConfig;
 use super::hotkey::Hotkey;
 use super::pro::Blend;
 use super::scoring::{BlindConfig, LANES, OddsConfig};
@@ -332,6 +333,7 @@ pub struct Config {
     pub threat_scaling: bool,
     pub odds: OddsConfig,
     pub blind: BlindConfig,
+    pub comp: CompConfig,
     pub record_games: bool,
     pub record_every: f64,
     pub opgg: bool,
@@ -366,6 +368,7 @@ impl Default for Config {
             threat_scaling: true,
             odds: OddsConfig::default(),
             blind: BlindConfig::default(),
+            comp: CompConfig::default(),
             record_games: false,
             record_every: 15.0,
             opgg: true,
@@ -440,6 +443,7 @@ pub struct SettingsValues {
     pub comfort_only: bool,
     pub threat_scaling: bool,
     pub comfort_weight: f64,
+    pub comp_weight: f64,
     pub lockfile: String,
 }
 
@@ -454,6 +458,7 @@ impl SettingsValues {
             comfort_only: c.comfort_only,
             threat_scaling: c.threat_scaling,
             comfort_weight: comfort.weight,
+            comp_weight: c.comp.weight,
             lockfile: c.lockfile,
         }
     }
@@ -468,6 +473,7 @@ impl SettingsValues {
             comfort_only: cfg.comfort_only,
             threat_scaling: cfg.threat_scaling,
             comfort_weight: comfort.weight,
+            comp_weight: cfg.comp.weight,
             lockfile: cfg.lockfile.clone(),
         }
     }
@@ -485,6 +491,9 @@ impl SettingsValues {
         }
         if !(0.0..=2.0).contains(&self.comfort_weight) || !self.comfort_weight.is_finite() {
             errs.insert("comfort_weight", "Must be between 0 and 2.".to_string());
+        }
+        if !(0.0..=2.0).contains(&self.comp_weight) || !self.comp_weight.is_finite() {
+            errs.insert("comp_weight", "Must be between 0 and 2.".to_string());
         }
         if self.lockfile.trim().is_empty() {
             errs.insert("lockfile", "Enter a path.".to_string());
@@ -527,6 +536,14 @@ pub fn save_settings_form(values: &SettingsValues, path: &Path) -> Result<HashMa
         doc["comfort"] = Item::Table(tbl);
     }
 
+    if let Some(tbl) = doc.get_mut("comp").and_then(|i| i.as_table_mut()) {
+        tbl["weight"] = toml_edit::value(values.comp_weight);
+    } else if (values.comp_weight - defaults.comp_weight).abs() > f64::EPSILON {
+        let mut tbl = Table::new();
+        tbl["weight"] = toml_edit::value(values.comp_weight);
+        doc["comp"] = Item::Table(tbl);
+    }
+
     if !matches!(doc.get("hotkeys"), Some(Item::Table(_))) {
         doc["hotkeys"] = Item::Table(Table::new());
     }
@@ -543,13 +560,35 @@ pub fn save_settings_form(values: &SettingsValues, path: &Path) -> Result<HashMa
     Ok(HashMap::new())
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiSettings {
     pub window_rect: Option<[i32; 4]>,
     pub detailed_rows: bool,
+    /// Whether empirical Stats (Base + Vs + With + Comfort) is included in the pick Score formula.
+    #[serde(default = "default_true")]
+    pub include_stats: bool,
+    /// Whether structural Comp traits are included in the pick Score formula.
+    #[serde(default = "default_true")]
+    pub include_comp: bool,
     /// Last logged-in League account (puuid), so history stays scoped while the client is closed.
     pub account: Option<String>,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self {
+            window_rect: None,
+            detailed_rows: false,
+            include_stats: true,
+            include_comp: true,
+            account: None,
+        }
+    }
 }
 
 pub fn load_ui_settings() -> UiSettings {
@@ -751,6 +790,7 @@ mod tests {
             comfort_only: true,
             threat_scaling: false,
             comfort_weight: 0.5,
+            comp_weight: 0.4,
             lockfile: r"D:\Games\lockfile".into(),
         };
         let errs = save_settings_form(&vals, &path).unwrap();
@@ -762,6 +802,7 @@ mod tests {
         assert!(loaded.comfort_only);
         assert!(!loaded.threat_scaling);
         assert_eq!(loaded.comfort.weight, Some(0.5));
+        assert_eq!(loaded.comp.weight, 0.4);
         assert_eq!(loaded.lockfile, r"D:\Games\lockfile");
         assert_eq!(loaded.picks_shown, 3);
         assert_eq!(loaded.hotkeys.toggle, "alt+z");
@@ -797,6 +838,9 @@ mod tests {
         let mut v = ok.clone();
         v.toggle = "x".into();
         assert!(v.validate().contains_key("toggle"));
+        let mut v = ok.clone();
+        v.comp_weight = 2.5;
+        assert!(v.validate().contains_key("comp_weight"));
     }
 
     #[test]

@@ -22,6 +22,7 @@ pub struct SettingsUiState {
     pub comfort_only: bool,
     pub threat_scaling: bool,
     pub comfort_weight: String,
+    pub comp_weight: String,
     pub lockfile: String,
     pub errors: HashMap<&'static str, String>,
     pub message: Option<(String, bool)>,
@@ -41,6 +42,7 @@ impl SettingsUiState {
             comfort_only: false,
             threat_scaling: true,
             comfort_weight: "1.0".into(),
+            comp_weight: "0.35".into(),
             lockfile: String::new(),
             errors: HashMap::new(),
             message: None,
@@ -67,6 +69,7 @@ impl SettingsUiState {
         self.comfort_only = v.comfort_only;
         self.threat_scaling = v.threat_scaling;
         self.comfort_weight = format!("{}", v.comfort_weight);
+        self.comp_weight = format!("{}", v.comp_weight);
         self.lockfile = v.lockfile.clone();
     }
 }
@@ -80,6 +83,7 @@ impl SettingsUiState {
             comfort_only: self.comfort_only,
             threat_scaling: self.threat_scaling,
             comfort_weight: self.comfort_weight.trim().parse::<f64>().unwrap_or(f64::NAN),
+            comp_weight: self.comp_weight.trim().parse::<f64>().unwrap_or(f64::NAN),
             lockfile: self.lockfile.clone(),
         };
         let errs = vals.validate();
@@ -197,6 +201,13 @@ pub fn render_settings(ui: &mut Ui, st: &mut SettingsUiState, ctl: &Arc<Controll
     ui.label(RichText::new("Record and mastery weight (0 = off, up to 2)").size(12.0).color(TEXT));
     ui.text_edit_singleline(&mut st.comfort_weight);
     if let Some(err) = st.errors.get("comfort_weight") {
+        ui.label(RichText::new(err).size(10.5).color(NEG));
+    }
+    ui.add_space(8.0);
+
+    ui.label(RichText::new("Team comp weight (0 = off, 0.65 = default, up to 2)").size(12.0).color(TEXT));
+    ui.text_edit_singleline(&mut st.comp_weight);
+    if let Some(err) = st.errors.get("comp_weight") {
         ui.label(RichText::new(err).size(10.5).color(NEG));
     }
     ui.add_space(8.0);

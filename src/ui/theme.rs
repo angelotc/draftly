@@ -17,6 +17,7 @@ pub const ALLY_TEXT: Color32 = Color32::from_rgb(0x6F, 0xB4, 0xFF);
 pub const ENEMY: Color32 = Color32::from_rgb(0xFF, 0x6B, 0x6B);
 pub const ENEMY_TEXT: Color32 = Color32::from_rgb(0xFF, 0x7B, 0x7B);
 pub const POS: Color32 = Color32::from_rgb(0x3D, 0xDC, 0x97);
+pub const WARN: Color32 = Color32::from_rgb(0xF5, 0xC2, 0x6B);
 pub const NEG: Color32 = Color32::from_rgb(0xFF, 0x8A, 0x70);
 pub const AD: Color32 = Color32::from_rgb(0xF2, 0xA2, 0x5C);
 pub const AP: Color32 = Color32::from_rgb(0x7F, 0xA8, 0xFF);

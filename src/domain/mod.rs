@@ -1,6 +1,7 @@
 pub mod blind_report;
 pub mod builds;
 pub mod champions;
+pub mod comp;
 pub mod comp_builds;
 pub mod config;
 pub mod ddragon;

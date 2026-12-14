@@ -223,7 +223,7 @@ fn render_roster(ui: &mut Ui, teams: &[TeamView], height: f32, imgs: &mut ImageC
             }
             let ally = team.side == "ally";
             let accent = if ally { ALLY } else { ENEMY };
-            let (header, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), HEADER_H), Sense::hover());
+            let (header, header_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), HEADER_H), Sense::hover());
             ui.painter().rect_filled(
                 egui::Rect::from_center_size(
                     egui::pos2(header.left() + 1.0, header.center().y),
@@ -239,6 +239,48 @@ fn render_roster(ui: &mut Ui, teams: &[TeamView], height: f32, imgs: &mut ImageC
                 strong_font(11.0),
                 accent,
             );
+            if !team.comp.identities.is_empty() || !team.comp.tags.is_empty() {
+                let badge = if !team.comp.identities.is_empty() {
+                    team.comp
+                        .identities
+                        .iter()
+                        .take(2)
+                        .map(|i| i.label)
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                } else {
+                    team.comp
+                        .tags
+                        .iter()
+                        .take(2)
+                        .map(|t| t.label.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                };
+                ui.painter().text(
+                    egui::pos2(header.right() - 2.0, header.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    badge,
+                    strong_font(9.5),
+                    MUTED,
+                );
+                let mut tip_lines = Vec::new();
+                if !team.comp.identities.is_empty() {
+                    tip_lines.push(format!(
+                        "Identity: {}",
+                        team.comp
+                            .identities
+                            .iter()
+                            .map(|i| i.label)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+                for t in &team.comp.tags {
+                    tip_lines.push(format!("• {}: {}", t.label, t.detail));
+                }
+                header_resp.on_hover_text(tip_lines.join("\n"));
+            }
             if team.players.is_empty() {
                 ui.label(RichText::new("No players").size(10.0).color(DIM));
             }

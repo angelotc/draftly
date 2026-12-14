@@ -167,6 +167,11 @@ impl Champions {
         slug_override(&norm(&c.ddragon_id)).to_string()
     }
 
+    /// Normalized Data Dragon id (e.g. `"monkeyking"`, `"chogath"`), matching `champion_traits.json`.
+    pub fn ddragon_key(&self, cid: i32) -> Option<String> {
+        self.by_id.get(&cid).map(|c| norm(&c.ddragon_id))
+    }
+
     pub fn id_from_slug(&self, slug: &str) -> Option<i32> {
         let n = norm(slug);
         self.slug_to_id

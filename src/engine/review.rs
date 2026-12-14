@@ -150,7 +150,17 @@ mod tests {
 
     fn rec(cid: i32, base: f64, contribs: Vec<Contribution>) -> Recommendation {
         let score = base + contribs.iter().map(|c| c.weighted).sum::<f64>();
-        Recommendation { champion_id: cid, score, base, contributions: contribs }
+        Recommendation {
+            champion_id: cid,
+            score,
+            stats_score: score,
+            comp_score: 0.0,
+            comp_weight: 0.0,
+            comp_reasons: Vec::new(),
+            comp_after: None,
+            base,
+            contributions: contribs,
+        }
     }
 
     fn evaluation(recs: Vec<Recommendation>, blind: Vec<Blind>) -> Evaluation {
@@ -220,12 +230,17 @@ mod tests {
         let blind = |cid: i32, score: f64, synergy: f64, comfort: f64| Blind {
             champion_id: cid,
             score,
+            stats_score: score,
+            strength: score - synergy,
             value: 0.0,
             mean: 0.0,
             tail: 0.0,
-            coverage: 1.0,
+            coverage: 0.0,
             counters: vec![],
             synergy,
+            comp_score: 0.0,
+            comp_weight: 0.0,
+            comp_reasons: Vec::new(),
             comfort,
             known_tail: 0.0,
             pro: None,

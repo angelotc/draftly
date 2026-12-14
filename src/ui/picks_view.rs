@@ -1,32 +1,169 @@
 use egui::{Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rangef, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 
-use crate::engine::views::{AnswersView, BlindView, ChampRef, ContribView, PicksView, ProAnswerTag, ProBlindView, RecView};
+use crate::domain::comp::TagTone;
+use crate::engine::views::{
+    AnswersView, BlindView, ChampRef, CompSummaryView, ContribView, PicksView, ProAnswerTag, ProBlindView,
+    RecView,
+};
 
 use crate::images::ImageCache;
-use crate::ui::theme::{ACCENT, ALLY, DIM, ENEMY, LINE, LINE2, MUTED, NEG, PANEL, POS, RAISED, TEXT, TEXT2, fmt_signed, heat_bg, short_lane, strong, strong_font};
+use crate::ui::theme::{
+    ACCENT, ALLY, DIM, ENEMY, LINE, LINE2, MUTED, NEG, PANEL, POS, RAISED, TEXT, TEXT2, WARN, fmt_signed,
+    heat_bg, short_lane, strong, strong_font,
+};
 
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PickSort {
+    #[default]
+    Score,
+    Stats,
+    Comp,
+}
+
 pub struct PicksUiState {
     pub selected_champ: Option<i32>,
     pub detailed_rows: bool,
+    pub include_stats: bool,
+    pub include_comp: bool,
+    pub sort: PickSort,
     auto_selected_lock: Option<i32>,
 }
 
-impl PicksUiState {
-    pub fn new(detailed_rows: bool) -> Self {
-        Self { detailed_rows, ..Self::default() }
+impl Default for PicksUiState {
+    fn default() -> Self {
+        Self {
+            selected_champ: None,
+            detailed_rows: false,
+            include_stats: true,
+            include_comp: true,
+            sort: PickSort::Score,
+            auto_selected_lock: None,
+        }
     }
 }
 
-const SIMPLE_NOTE: &str = "Turn on Details for the full breakdown.";
+impl PicksUiState {
+    pub fn new(detailed_rows: bool, include_stats: bool, include_comp: bool) -> Self {
+        let (is, ic) = if !include_stats && !include_comp {
+            (true, true)
+        } else {
+            (include_stats, include_comp)
+        };
+        Self {
+            detailed_rows,
+            include_stats: is,
+            include_comp: ic,
+            ..Self::default()
+        }
+    }
 
+    /// Toggle whether empirical Stats is included in `Score` (at least one factor stays active).
+    pub fn toggle_stats(&mut self) {
+        if self.include_stats {
+            self.include_stats = false;
+            self.include_comp = true;
+        } else {
+            self.include_stats = true;
+        }
+        self.sort = PickSort::Score;
+    }
+
+    /// Toggle whether structural Comp fit is included in `Score` (at least one factor stays active).
+    pub fn toggle_comp(&mut self) {
+        if self.include_comp {
+            self.include_comp = false;
+            self.include_stats = true;
+        } else {
+            self.include_comp = true;
+        }
+        self.sort = PickSort::Score;
+    }
+
+    /// Effective score under the active formula toggles.
+    pub fn effective_score(&self, stats: f64, comp: f64, comp_weight: f64) -> f64 {
+        match (self.include_stats, self.include_comp) {
+            (true, true) => stats + comp_weight * comp,
+            (true, false) => stats,
+            (false, true) => comp,
+            (false, false) => stats,
+        }
+    }
+}
+
+
+/// Select, score, sort, and truncate recommendations from the full pool according to active formula & sort.
+fn select_rec_rows<'a>(d: &'a PicksView, state: &PicksUiState) -> Vec<(usize, f64, &'a RecView)> {
+    let pool: &[RecView] = if d.all_recs.is_empty() { &d.recs } else { &d.all_recs };
+    let limit = if d.picks_shown > 0 { d.picks_shown } else { pool.len() };
+    let mut rows: Vec<(f64, &'a RecView)> = pool
+        .iter()
+        .map(|r| (state.effective_score(r.stats_score, r.comp_score, r.comp_weight), r))
+        .collect();
+    rows.sort_by(|(sa, a), (sb, b)| match state.sort {
+        PickSort::Score => sb.total_cmp(sa).then_with(|| b.stats_score.total_cmp(&a.stats_score)),
+        PickSort::Stats => b.stats_score.total_cmp(&a.stats_score).then_with(|| b.comp_score.total_cmp(&a.comp_score)),
+        PickSort::Comp => b.comp_score.total_cmp(&a.comp_score).then_with(|| b.stats_score.total_cmp(&a.stats_score)),
+    });
+    let locked_id = d.locked.as_ref().map(|l| l.id);
+    rows.into_iter()
+        .enumerate()
+        .filter(|(i, (_, r))| *i < limit || locked_id == Some(r.champ.id))
+        .map(|(i, (sc, r))| (i, sc, r))
+        .collect()
+}
+
+/// Select, score, sort, and truncate blind picks from the full pool according to active formula & sort.
+fn select_blind_rows<'a>(d: &'a PicksView, state: &PicksUiState) -> Vec<(usize, f64, &'a BlindView)> {
+    let pool: &[BlindView] = if d.all_blind.is_empty() { &d.blind } else { &d.all_blind };
+    let limit = if d.picks_shown > 0 { d.picks_shown } else { pool.len() };
+    let mut rows: Vec<(f64, &'a BlindView)> = pool
+        .iter()
+        .map(|r| (state.effective_score(r.stats_score, r.comp_score, r.comp_weight), r))
+        .collect();
+    rows.sort_by(|(sa, a), (sb, b)| match state.sort {
+        PickSort::Score => sb.total_cmp(sa).then_with(|| b.stats_score.total_cmp(&a.stats_score)),
+        PickSort::Stats => b.stats_score.total_cmp(&a.stats_score).then_with(|| b.comp_score.total_cmp(&a.comp_score)),
+        PickSort::Comp => b.comp_score.total_cmp(&a.comp_score).then_with(|| b.stats_score.total_cmp(&a.stats_score)),
+    });
+    let locked_id = d.locked.as_ref().map(|l| l.id);
+    rows.into_iter()
+        .enumerate()
+        .filter(|(i, (_, r))| *i < limit || locked_id == Some(r.champ.id))
+        .map(|(i, (sc, r))| (i, sc, r))
+        .collect()
+}
+
+#[cfg(test)]
 pub(super) fn best_reason(r: &RecView) -> String {
-    let top = r
+    best_reason_for(r, true, true)
+}
+
+fn best_reason_for(r: &RecView, include_stats: bool, include_comp: bool) -> String {
+    let top_contrib = r
         .contributions
         .iter()
         .filter(|c| c.weighted != 0.0)
         .max_by(|a, b| a.weighted.abs().total_cmp(&b.weighted.abs()));
-    let Some(c) = top else {
+    let top_comp = r
+        .comp_reasons
+        .iter()
+        .filter(|c| c.delta != 0.0)
+        .max_by(|a, b| a.delta.abs().total_cmp(&b.delta.abs()));
+
+    if !include_stats {
+        return top_comp.map_or_else(|| "Neutral comp fit".to_string(), |cr| cr.label.clone());
+    }
+    if include_comp
+        && let Some(cr) = top_comp
+    {
+        let contrib_mag = top_contrib.map_or(0.0, |c| c.weighted.abs());
+        let comp_mag = cr.delta.abs() * r.comp_weight.max(0.5);
+        if comp_mag > contrib_mag {
+            return cr.label.clone();
+        }
+    }
+
+    let Some(c) = top_contrib else {
         return "Strong overall".to_string();
     };
     let pos = c.weighted > 0.0;
@@ -37,6 +174,61 @@ pub(super) fn best_reason(r: &RecView) -> String {
         ("with", false) => format!("Awkward with {}", c.champ.name),
         ("you" | "mastery", true) => "Your comfort pick".to_string(),
         _ => "Strong overall".to_string(),
+    }
+}
+
+/// Compact wrapped chip strip for team-comp identities and characteristic tags.
+pub fn render_comp_chips(ui: &mut Ui, comp: &CompSummaryView, max_tags: usize) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+        for id in comp.identities.iter().take(2) {
+            paint_chip(ui, id.label, ACCENT, true, id.detail);
+        }
+        let shown = comp.tags.len().min(max_tags);
+        for tag in &comp.tags[..shown] {
+            let color = match tag.tone {
+                TagTone::Good => POS,
+                TagTone::Warn => WARN,
+                TagTone::Bad => NEG,
+            };
+            paint_chip(ui, &tag.label, color, false, &tag.detail);
+        }
+        if comp.tags.len() > shown {
+            let extra = comp.tags.len() - shown;
+            let tip = comp.tags[shown..]
+                .iter()
+                .map(|t| format!("• {}: {}", t.label, t.detail))
+                .collect::<Vec<_>>()
+                .join("\n");
+            paint_chip(ui, &format!("+{extra}"), MUTED, false, &tip);
+        }
+    });
+}
+
+fn paint_chip(ui: &mut Ui, text: &str, color: Color32, filled: bool, tip: &str) {
+    let font = strong_font(10.0);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let size = Vec2::new(galley.size().x + 10.0, 17.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    let bg = if filled {
+        color.gamma_multiply(0.18)
+    } else {
+        color.gamma_multiply(0.10)
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(4),
+        bg,
+        Stroke::new(1.0, color.gamma_multiply(if filled { 0.75 } else { 0.45 })),
+        StrokeKind::Inside,
+    );
+    ui.painter().galley(
+        Pos2::new(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+    if !tip.is_empty() {
+        resp.on_hover_text(tip);
     }
 }
 
@@ -131,7 +323,7 @@ impl TableColumns {
     }
 
     fn blind(viewport_width: f32) -> Self {
-        let mut widths = [22.0, 168.0, 72.0, 74.0, 74.0, 240.0, 82.0, 99.0, 91.0];
+        let mut widths = [22.0, 158.0, 76.0, 64.0, 64.0, 210.0, 74.0, 94.0, 84.0];
         let extra = Self::remaining_width(viewport_width, &widths, 0);
         let name_extra = (extra * 0.28).round();
         let counter_extra = (extra * 0.12).round();
@@ -142,8 +334,11 @@ impl TableColumns {
     }
 
     fn simple(viewport_width: f32) -> Self {
-        let mut widths = [22.0, 168.0, 72.0, 160.0];
-        widths[3] += Self::remaining_width(viewport_width, &widths, 0);
+        let mut widths = [22.0, 162.0, 78.0, 70.0, 76.0, 140.0];
+        let extra = Self::remaining_width(viewport_width, &widths, 0);
+        let name_extra = (extra * 0.25).round();
+        widths[1] += name_extra;
+        widths[5] += (extra - name_extra).max(0.0);
         Self::new(&widths, &[])
     }
 
@@ -337,7 +532,8 @@ pub fn render_best_picks(
     state: &mut PicksUiState,
     imgs: &mut ImageCache,
 ) {
-    if d.recs.is_empty() {
+    let rows = select_rec_rows(d, state);
+    if rows.is_empty() {
         ui.centered_and_justified(|ui| {
             ui.label(RichText::new("No champion recommendations available.").color(MUTED));
         });
@@ -348,7 +544,7 @@ pub fn render_best_picks(
         Some(locked) => {
             if state.auto_selected_lock != Some(locked.id) {
                 state.auto_selected_lock = Some(locked.id);
-                if d.recs.iter().any(|r| r.champ.id == locked.id) {
+                if rows.iter().any(|(_, _, r)| r.champ.id == locked.id) {
                     state.selected_champ = Some(locked.id);
                 }
             }
@@ -357,7 +553,7 @@ pub fn render_best_picks(
     }
     if state
         .selected_champ
-        .is_some_and(|id| !d.recs.iter().any(|r| r.champ.id == id))
+        .is_some_and(|id| !rows.iter().any(|(_, _, r)| r.champ.id == id))
     {
         state.selected_champ = None;
     }
@@ -369,7 +565,7 @@ pub fn render_best_picks(
     let n_with = tcols.len() - n_vs;
 
     let mut vals = Vec::new();
-    for r in &d.recs {
+    for (_, _, r) in &rows {
         vals.push(r.base);
         let mut own_sum = 0.0;
         for c in &r.contributions {
@@ -382,7 +578,9 @@ pub fn render_best_picks(
         vals.push(own_sum);
     }
     let max_cell = vals.into_iter().map(f64::abs).fold(1.0_f64, f64::max);
-    let top_score = d.recs.iter().map(|r| r.score.abs()).fold(0.01_f64, f64::max);
+    let max_stats = rows.iter().map(|(_, _, r)| r.stats_score.abs()).fold(1.0_f64, f64::max);
+    let max_comp = rows.iter().map(|(_, _, r)| r.comp_score.abs()).fold(1.0_f64, f64::max);
+    let top_score = rows.iter().map(|(_, sc, _)| sc.abs()).fold(0.01_f64, f64::max);
 
     let (main_w, side_w, gap) = if has_panel {
         table_panel_widths(ui)
@@ -408,19 +606,17 @@ pub fn render_best_picks(
                 ui.add_space(4.0);
             }
 
+            let note_text = formula_note(state, d.comp_weight, detailed);
+
             table_with_note(
                 ui,
                 "picks_tbl",
-                if detailed {
-                    "Each cell is the win-rate points that term adds to the score: strength, each matchup and duo, and your own games and mastery. Click a pick for the raw numbers."
-                } else {
-                    SIMPLE_NOTE
-                },
+                &note_text,
                 |ui| {
                     if !detailed {
                         let columns = TableColumns::simple(ui.available_width());
-                        simple_header(ui, &columns);
-                        for r in d.recs.iter() {
+                        simple_header(ui, &columns, state, d.comp_weight);
+                        for (disp_rank, eff_score, r) in &rows {
                             let selected = state.selected_champ == Some(r.champ.id);
                             let is_locked = d.locked.as_ref().is_some_and(|l| l.id == r.champ.id);
                             let (row, resp) = columns.row(ui, 48.0, Sense::click());
@@ -429,36 +625,88 @@ pub fn render_best_picks(
                                 state.selected_champ = if selected { None } else { Some(r.champ.id) };
                             }
                             paint_row(ui, row, selected.then_some(ACCENT), resp.hovered(), is_locked);
+                            let has_comp = r.comp_weight > 0.0 || !r.comp_reasons.is_empty();
                             let row_data = SimpleRow {
-                                rank: r.rank,
+                                rank: *disp_rank,
                                 champ: &r.champ,
-                                score: r.score,
+                                score: *eff_score,
+                                stats_score: r.stats_score,
+                                comp_score: has_comp.then_some(r.comp_score),
+                                comp_weight: r.comp_weight,
+                                include_stats: state.include_stats,
+                                include_comp: state.include_comp,
+                                max_stats,
+                                max_comp,
                                 top_score,
-                                reason: best_reason(r),
+                                reason: best_reason_for(r, state.include_stats, state.include_comp),
+                                stats_tip: stats_score_tip(r, state.include_stats),
+                                comp_tip: comp_score_tip(&r.champ.name, r.comp_score, &r.comp_reasons, state.include_comp),
                                 rank_color: if selected { ACCENT } else { DIM },
                                 pro_answer: r.pro_answer.as_ref(),
                             };
-                            paint_simple_row(ui, imgs, &columns, row, &row_data);
+                            paint_simple_row(ui, imgs, &columns, row, resp.id, &row_data);
                         }
                         return;
                     }
-                    const FIRST_MATCHUP: usize = 4;
+                    const STATS_COL: usize = 3;
+                    const COMP_COL: usize = 4;
+                    const BASE_COL: usize = 5;
+                    const FIRST_MATCHUP: usize = 6;
                     let own_idx = FIRST_MATCHUP + tcols.len();
-                    let mut groups = vec![own_idx];
+                    let mut groups = vec![BASE_COL, own_idx];
                     if n_vs > 0 && n_with > 0 {
                         groups.push(FIRST_MATCHUP + n_vs);
                     }
-                    let columns = TableColumns::matchups(ui.available_width(), tcols.len() + 2, &groups);
+                    let columns = TableColumns::matchups(ui.available_width(), tcols.len() + 4, &groups);
                     let group_height = if n_vs == 1 || n_with == 1 { 28.0 } else { 19.0 };
                     let (group_row, _) = columns.row(ui, group_height, Sense::hover());
+                    let split_lbl = match (state.include_stats, state.include_comp) {
+                        (true, true) if d.comp_weight > 0.0 => format!("+{:.2}× COMP", d.comp_weight),
+                        (true, false) => "STATS ONLY".to_string(),
+                        (false, true) => "COMP ONLY".to_string(),
+                        _ => "FACTORS".to_string(),
+                    };
+                    columns.group(ui, group_row, STATS_COL..BASE_COL, &split_lbl, ACCENT);
                     columns.group(ui, group_row, FIRST_MATCHUP..FIRST_MATCHUP + n_vs, "AGAINST", ENEMY);
                     columns.group(ui, group_row, FIRST_MATCHUP + n_vs..own_idx, "WITH", ALLY);
                     columns.group(ui, group_row, own_idx..own_idx + 1, "YOU", ACCENT);
 
                     let (header, header_resp) = columns.row(ui, 30.0, Sense::hover());
                     columns.champion_heading(ui, header, "Pick");
-                    columns.heading(ui, header, 2, "Score", Align::Max);
-                    columns.heading(ui, header, 3, "Base", Align::Center);
+                    sortable_heading(
+                        ui,
+                        columns.cell(header, 2),
+                        header_resp.id.with("sh_score"),
+                        "Score",
+                        Align::Max,
+                        PickSort::Score,
+                        &mut state.sort,
+                        true,
+                        "Active formula score. Click to sort by Score.",
+                    );
+                    sortable_heading(
+                        ui,
+                        columns.cell(header, STATS_COL),
+                        header_resp.id.with("sh_stats"),
+                        "Stats",
+                        Align::Center,
+                        PickSort::Stats,
+                        &mut state.sort,
+                        state.include_stats,
+                        "Empirical statistical score (Base + Vs + With + You). Click to sort by Stats.",
+                    );
+                    sortable_heading(
+                        ui,
+                        columns.cell(header, COMP_COL),
+                        header_resp.id.with("sh_comp"),
+                        "Comp",
+                        Align::Center,
+                        PickSort::Comp,
+                        &mut state.sort,
+                        state.include_comp,
+                        "Structural team-comp fit (frontline, engage, peel, CC, waveclear, AD/AP, range). Click to sort by Comp.",
+                    );
+                    columns.heading(ui, header, BASE_COL, "Base", Align::Center);
                     for (idx, tc) in tcols.iter().enumerate() {
                         let col = FIRST_MATCHUP + idx;
                         let cell = columns.cell(header, col);
@@ -478,7 +726,7 @@ pub fn render_best_picks(
                     }
                     table_divider(ui, header);
 
-                    for r in d.recs.iter() {
+                    for (disp_rank, eff_score, r) in &rows {
                         let selected = state.selected_champ == Some(r.champ.id);
                         let is_locked = d.locked.as_ref().is_some_and(|l| l.id == r.champ.id);
                         let (row, resp) = columns.row(ui, 48.0, Sense::click());
@@ -487,24 +735,54 @@ pub fn render_best_picks(
                             state.selected_champ = if selected { None } else { Some(r.champ.id) };
                         }
                         paint_row(ui, row, selected.then_some(ACCENT), resp.hovered(), is_locked);
-                        paint_rank(ui, columns.cell(row, 0), r.rank, if selected { ACCENT } else { DIM });
+                        paint_rank(ui, columns.cell(row, 0), *disp_rank, if selected { ACCENT } else { DIM });
                         paint_table_champion(ui, imgs, columns.cell(row, 1), &r.champ);
                         table_text(ui, columns.champion_name(row), Align::Min, &r.champ.name, strong_font(14.0), TEXT);
                         if let Some(tag) = &r.pro_answer {
                             paint_pro_answer_tag(ui, columns.champion_name(row), resp.id.with("pro"), &r.champ.name, tag);
                         }
-                        let color = if r.score >= 0.0 { POS } else { NEG };
+                        let color = if *eff_score >= 0.0 { POS } else { NEG };
                         paint_score(
                             ui,
                             columns.cell(row, 2),
-                            &fmt_signed(r.score, 2),
+                            &fmt_signed(*eff_score, 2),
                             color,
-                            (r.score.abs() / top_score) as f32,
+                            (eff_score.abs() / top_score) as f32,
+                        );
+                        ui.interact(columns.cell(row, 2), resp.id.with("sc"), Sense::hover()).on_hover_text(
+                            formula_score_tip(
+                                &r.champ.name,
+                                *eff_score,
+                                r.stats_score,
+                                r.comp_score,
+                                r.comp_weight,
+                                state.include_stats,
+                                state.include_comp,
+                            ),
+                        );
+                        paint_heat_dim(
+                            ui,
+                            columns.cell(row, STATS_COL),
+                            resp.id.with(STATS_COL),
+                            Some(r.stats_score),
+                            max_stats,
+                            !state.include_stats,
+                            &stats_score_tip(r, state.include_stats),
+                        );
+                        let has_comp = r.comp_weight > 0.0 || !r.comp_reasons.is_empty();
+                        paint_heat_dim(
+                            ui,
+                            columns.cell(row, COMP_COL),
+                            resp.id.with(COMP_COL),
+                            has_comp.then_some(r.comp_score),
+                            max_comp,
+                            !state.include_comp,
+                            &comp_score_tip(&r.champ.name, r.comp_score, &r.comp_reasons, state.include_comp),
                         );
                         paint_heat(
                             ui,
-                            columns.cell(row, 3),
-                            resp.id.with(3),
+                            columns.cell(row, BASE_COL),
+                            resp.id.with(BASE_COL),
                             Some(r.base),
                             max_cell,
                             &format!("{}: base {}", r.champ.name, fmt_signed(r.base, 2)),
@@ -537,9 +815,9 @@ pub fn render_best_picks(
             return;
         }
         ui.add_space(gap);
-        if let Some((idx, r)) = d.recs.iter().enumerate().find(|(_, r)| Some(r.champ.id) == state.selected_champ) {
+        if let Some((idx, eff_score, r)) = rows.iter().find(|(_, _, r)| Some(r.champ.id) == state.selected_champ) {
             ui.allocate_ui_with_layout(Vec2::new(side_w, height), Layout::top_down(Align::Min), |ui| {
-                render_pick_detail(ui, r, idx, d.locked.as_ref(), imgs);
+                render_pick_detail(ui, r, *idx, *eff_score, state, d.locked.as_ref(), imgs);
             });
         }
     });
@@ -615,11 +893,187 @@ pub(super) fn pro_blind_line(p: &ProBlindView) -> String {
     format!("Pro blind: {} (first-round {}%, n={})", fmt_signed(p.value, 1), p.first_round, p.n)
 }
 
-fn simple_header(ui: &mut Ui, columns: &TableColumns) {
-    let (header, _) = columns.row(ui, 26.0, Sense::hover());
+fn formula_note(state: &PicksUiState, comp_weight: f64, detailed: bool) -> String {
+    let formula = match (state.include_stats, state.include_comp) {
+        (true, true) if comp_weight > 0.0 => format!(
+            "Score = Stats (Base + Vs + With + You) + {comp_weight:.2}× Comp traits."
+        ),
+        (true, false) => "Score = Stats only (Comp removed from formula — toggle Comp above to re-add).".to_string(),
+        (false, true) => "Score = Comp traits only (Stats removed from formula — toggle Stats above to re-add).".to_string(),
+        _ => "Score = Stats (Base + Vs + With + You).".to_string(),
+    };
+    let tail = if detailed {
+        "Click Score, Stats, or Comp to sort · click a pick for raw numbers."
+    } else {
+        "Click Score, Stats, or Comp to sort · click a pick for details."
+    };
+    format!("{formula} {tail}")
+}
+
+fn formula_score_tip(
+    name: &str,
+    score: f64,
+    stats: f64,
+    comp: f64,
+    comp_weight: f64,
+    include_stats: bool,
+    include_comp: bool,
+) -> String {
+    match (include_stats, include_comp) {
+        (true, true) if comp_weight > 0.0 => format!(
+            "{name}: {} overall\nStats ({}) + {comp_weight:.2}× Comp ({}) = {}",
+            fmt_signed(score, 2),
+            fmt_signed(stats, 2),
+            fmt_signed(comp, 2),
+            fmt_signed(score, 2),
+        ),
+        (true, false) => format!("{name}: {} (Stats only — Comp excluded from formula)", fmt_signed(score, 2)),
+        (false, true) => format!(
+            "{name}: {} (Comp only — Stats {} excluded from formula)",
+            fmt_signed(score, 2),
+            fmt_signed(stats, 2),
+        ),
+        _ => format!("{name}: {} overall", fmt_signed(score, 2)),
+    }
+}
+
+fn stats_score_tip(r: &RecView, active: bool) -> String {
+    let status = if active { "" } else { " (excluded from Score)" };
+    let mut lines = vec![format!(
+        "{} empirical stats: {}{status} (base {})",
+        r.champ.name,
+        fmt_signed(r.stats_score, 2),
+        fmt_signed(r.base, 2)
+    )];
+    for c in &r.contributions {
+        lines.push(contrib_tip(&r.champ.name, c));
+    }
+    lines.join("\n")
+}
+
+fn comp_score_tip(
+    name: &str,
+    comp_score: f64,
+    reasons: &[crate::engine::views::CompReasonView],
+    active: bool,
+) -> String {
+    let status = if active { "" } else { " (excluded from Score)" };
+    if reasons.is_empty() {
+        return format!("{name} team comp: neutral{status}");
+    }
+    let mut lines = vec![format!("{name} team comp: {}{status}", fmt_signed(comp_score, 2))];
+    for cr in reasons {
+        lines.push(format!("• {} ({})", cr.label, fmt_signed(cr.delta, 2)));
+    }
+    lines.join("\n")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sortable_heading(
+    ui: &mut Ui,
+    cell: Rect,
+    id: egui::Id,
+    label: &str,
+    align: Align,
+    target: PickSort,
+    sort: &mut PickSort,
+    in_formula: bool,
+    tip: &str,
+) {
+    let active = *sort == target;
+    let resp = ui
+        .interact(cell, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip);
+    if resp.clicked() {
+        *sort = target;
+    }
+    let color = if active {
+        ACCENT
+    } else if resp.hovered() {
+        TEXT
+    } else if in_formula {
+        MUTED
+    } else {
+        DIM
+    };
+    let font = if active { strong_font(11.0) } else { FontId::proportional(11.0) };
+    if active {
+        // Reserve space for a tiny vector downward caret so we never depend on font glyphs.
+        const CARET_W: f32 = 10.0;
+        let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
+        let total_w = galley.size().x + CARET_W;
+        let start_x = match align {
+            Align::Min => cell.left(),
+            Align::Center => cell.center().x - total_w * 0.5,
+            Align::Max => cell.right() - total_w,
+        };
+        let cy = cell.center().y;
+        ui.painter().galley(Pos2::new(start_x, cy - galley.size().y * 0.5), galley, color);
+        let cx = start_x + total_w - 3.5;
+        let tri = vec![
+            Pos2::new(cx - 3.0, cy - 1.5),
+            Pos2::new(cx + 3.0, cy - 1.5),
+            Pos2::new(cx, cy + 2.5),
+        ];
+        ui.painter().add(egui::Shape::convex_polygon(tri, color, Stroke::NONE));
+    } else {
+        table_text(ui, cell, align, label, font, color);
+    }
+}
+
+fn simple_header(ui: &mut Ui, columns: &TableColumns, state: &mut PicksUiState, comp_weight: f64) {
+    let (header, header_resp) = columns.row(ui, 26.0, Sense::hover());
     columns.champion_heading(ui, header, "Pick");
-    columns.heading(ui, header, 2, "Score", Align::Max);
-    table_text(ui, columns.cell(header, 3).with_min_x(columns.cell(header, 3).min.x + 10.0), Align::Min, "Why", FontId::proportional(11.0), MUTED);
+    sortable_heading(
+        ui,
+        columns.cell(header, 2),
+        header_resp.id.with("sh_score"),
+        "Score",
+        Align::Max,
+        PickSort::Score,
+        &mut state.sort,
+        true,
+        "Active formula score. Click to sort by Score.",
+    );
+    let stats_lbl = if state.include_stats { "Stats" } else { "Stats (off)" };
+    let comp_lbl = if !state.include_comp {
+        "Comp (off)".to_string()
+    } else if state.include_stats && comp_weight > 0.0 {
+        format!("Comp ×{comp_weight:.2}")
+    } else {
+        "Comp".to_string()
+    };
+    sortable_heading(
+        ui,
+        columns.cell(header, 3),
+        header_resp.id.with("sh_stats"),
+        stats_lbl,
+        Align::Center,
+        PickSort::Stats,
+        &mut state.sort,
+        state.include_stats,
+        "Pure empirical stats (Base + Vs + With + You). Click to sort by Stats.",
+    );
+    sortable_heading(
+        ui,
+        columns.cell(header, 4),
+        header_resp.id.with("sh_comp"),
+        &comp_lbl,
+        Align::Center,
+        PickSort::Comp,
+        &mut state.sort,
+        state.include_comp,
+        "Structural team-comp fit (frontline, engage, peel, CC, waveclear, AD/AP & range). Click to sort by Comp.",
+    );
+    table_text(
+        ui,
+        columns.cell(header, 5).with_min_x(columns.cell(header, 5).min.x + 10.0),
+        Align::Min,
+        "Why",
+        FontId::proportional(11.0),
+        MUTED,
+    );
     table_divider(ui, header);
 }
 
@@ -627,13 +1081,29 @@ struct SimpleRow<'a> {
     rank: usize,
     champ: &'a ChampRef,
     score: f64,
+    stats_score: f64,
+    comp_score: Option<f64>,
+    comp_weight: f64,
+    include_stats: bool,
+    include_comp: bool,
+    max_stats: f64,
+    max_comp: f64,
     top_score: f64,
     reason: String,
+    stats_tip: String,
+    comp_tip: String,
     rank_color: Color32,
     pro_answer: Option<&'a ProAnswerTag>,
 }
 
-fn paint_simple_row(ui: &mut Ui, imgs: &mut ImageCache, columns: &TableColumns, row: Rect, r: &SimpleRow) {
+fn paint_simple_row(
+    ui: &mut Ui,
+    imgs: &mut ImageCache,
+    columns: &TableColumns,
+    row: Rect,
+    row_id: egui::Id,
+    r: &SimpleRow,
+) {
     paint_rank(ui, columns.cell(row, 0), r.rank, r.rank_color);
     paint_table_champion(ui, imgs, columns.cell(row, 1), r.champ);
     table_text(ui, columns.champion_name(row), Align::Min, &r.champ.name, strong_font(14.0), TEXT);
@@ -642,12 +1112,54 @@ fn paint_simple_row(ui: &mut Ui, imgs: &mut ImageCache, columns: &TableColumns, 
     }
     let color = if r.score >= 0.0 { POS } else { NEG };
     paint_score(ui, columns.cell(row, 2), &fmt_signed(r.score, 2), color, (r.score.abs() / r.top_score) as f32);
-    table_text(ui, columns.cell(row, 3).with_min_x(columns.cell(row, 3).min.x + 10.0), Align::Min, &r.reason, FontId::proportional(12.5), TEXT2);
+    ui.interact(columns.cell(row, 2), row_id.with("sc"), Sense::hover()).on_hover_text(formula_score_tip(
+        &r.champ.name,
+        r.score,
+        r.stats_score,
+        r.comp_score.unwrap_or(0.0),
+        r.comp_weight,
+        r.include_stats,
+        r.include_comp,
+    ));
+    paint_heat_dim(
+        ui,
+        columns.cell(row, 3),
+        row_id.with("st"),
+        Some(r.stats_score),
+        r.max_stats,
+        !r.include_stats,
+        &r.stats_tip,
+    );
+    paint_heat_dim(
+        ui,
+        columns.cell(row, 4),
+        row_id.with("cp"),
+        r.comp_score,
+        r.max_comp,
+        !r.include_comp,
+        &r.comp_tip,
+    );
+    table_text(
+        ui,
+        columns.cell(row, 5).with_min_x(columns.cell(row, 5).min.x + 10.0),
+        Align::Min,
+        &r.reason,
+        FontId::proportional(12.5),
+        TEXT2,
+    );
 }
 
 fn paint_heat(ui: &Ui, cell: Rect, id: egui::Id, val: Option<f64>, max: f64, tip: &str) {
+    paint_heat_dim(ui, cell, id, val, max, false, tip);
+}
+
+fn paint_heat_dim(ui: &Ui, cell: Rect, id: egui::Id, val: Option<f64>, max: f64, dimmed: bool, tip: &str) {
     if let Some(v) = val {
-        let (bg, fg) = heat_bg(v, max);
+        let (bg, fg) = if dimmed {
+            (RAISED.gamma_multiply(0.5), DIM)
+        } else {
+            heat_bg(v, max)
+        };
         paint_value(ui, cell, &fmt_signed(v, 1), bg, fg);
         if !tip.is_empty() {
             ui.interact(cell, id, Sense::hover()).on_hover_text(tip);
@@ -687,6 +1199,8 @@ fn render_pick_detail(
     ui: &mut Ui,
     r: &RecView,
     idx: usize,
+    eff_score: f64,
+    state: &PicksUiState,
     locked: Option<&ChampRef>,
     imgs: &mut ImageCache,
 ) {
@@ -698,11 +1212,12 @@ fn render_pick_detail(
     } else {
         format!("PICK #{}", idx + 1)
     };
-    let sc_col = if r.score >= 0.0 { POS } else { NEG };
+    let sc_col = if eff_score >= 0.0 { POS } else { NEG };
     let max_add = r
         .contributions
         .iter()
         .map(|c| c.weighted.abs())
+        .chain(r.comp_reasons.iter().map(|cr| cr.delta.abs()))
         .fold(r.base.abs().max(0.5), f64::max);
 
     let panel_size = ui.available_size();
@@ -713,7 +1228,35 @@ fn render_pick_detail(
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
             ui.set_min_size(panel_size - Vec2::splat(26.0));
-            detail_heading(ui, imgs, &r.champ, &kicker, ACCENT, &fmt_signed(r.score, 2), sc_col, "win-rate points");
+            let unit = match (state.include_stats, state.include_comp) {
+                (true, true) if r.comp_weight > 0.0 => "stats + comp",
+                (true, false) => "stats only",
+                (false, true) => "comp fit",
+                _ => "win-rate points",
+            };
+            detail_heading(ui, imgs, &r.champ, &kicker, ACCENT, &fmt_signed(eff_score, 2), sc_col, unit);
+            ui.add_space(6.0);
+
+            let stats_lbl = if state.include_stats { "STATS" } else { "STATS · OFF" };
+            let comp_lbl = if !state.include_comp {
+                "COMP · OFF".to_string()
+            } else if state.include_stats && r.comp_weight > 0.0 {
+                format!("COMP · ×{:.2}", r.comp_weight)
+            } else {
+                "COMP".to_string()
+            };
+            ui.columns(2, |cols| {
+                split_tile(&mut cols[0], stats_lbl, r.stats_score, !state.include_stats);
+                split_tile(&mut cols[1], &comp_lbl, r.comp_score, !state.include_comp);
+            });
+            if let Some(after) = &r.comp_after
+                && (!after.identities.is_empty() || !after.tags.is_empty())
+            {
+                ui.add_space(6.0);
+                ui.label(strong(format!("COMP WITH {}", r.champ.name.to_uppercase())).size(9.5).color(MUTED));
+                ui.add_space(2.0);
+                render_comp_chips(ui, after, 6);
+            }
             ui.add_space(8.0);
 
             let best = r
@@ -764,7 +1307,31 @@ fn render_pick_detail(
                     };
                     detail_row(ui, &columns, Some(&c.champ), &label, &raw, c.weighted, max_add, imgs);
                 }
+                for cr in &r.comp_reasons {
+                    detail_row(ui, &columns, None, &format!("Comp · {}", cr.label), "trait", cr.delta, max_add, imgs);
+                }
             });
+        });
+}
+
+fn split_tile(ui: &mut Ui, label: &str, value: f64, dimmed: bool) {
+    let col = if dimmed {
+        DIM
+    } else if value > 0.05 {
+        POS
+    } else if value < -0.05 {
+        NEG
+    } else {
+        TEXT2
+    };
+    egui::Frame::new()
+        .fill(RAISED)
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
+            table_text(ui, row, Align::Min, label, strong_font(9.5), if dimmed { DIM } else { MUTED });
+            table_text(ui, row, Align::Max, &fmt_signed(value, 2), strong_font(14.0), col);
         });
 }
 
@@ -865,32 +1432,31 @@ fn detail_row(
     response.on_hover_text(label);
 }
 
-pub fn render_blind_picks(ui: &mut Ui, d: &PicksView, detailed: bool, imgs: &mut ImageCache) {
-    let list: &[BlindView] = &d.blind;
-    if list.is_empty() {
+pub fn render_blind_picks(ui: &mut Ui, d: &PicksView, state: &mut PicksUiState, imgs: &mut ImageCache) {
+    let rows = select_blind_rows(d, state);
+    if rows.is_empty() {
         ui.centered_and_justified(|ui| {
             ui.label(RichText::new("No blind-pick ranking for this draft.").color(MUTED));
         });
         return;
     }
 
-    let max_str = list
-        .iter()
-        .map(|r| (r.score - r.value - r.synergy).abs())
-        .fold(0.5_f64, f64::max);
-    let max_fit = list.iter().map(|r| r.synergy.abs()).fold(0.5_f64, f64::max);
-    let max_risk = list.iter().map(|r| r.value.abs()).fold(0.5_f64, f64::max);
-    let top_score = list.iter().map(|r| r.score.abs()).fold(0.01_f64, f64::max);
+    let detailed = state.detailed_rows;
+    let max_stats = rows.iter().map(|(_, _, r)| r.stats_score.abs()).fold(1.0_f64, f64::max);
+    let max_comp = rows.iter().map(|(_, _, r)| r.comp_score.abs()).fold(1.0_f64, f64::max);
+    let max_risk = rows.iter().map(|(_, _, r)| r.value.abs()).fold(0.5_f64, f64::max);
+    let top_score = rows.iter().map(|(_, sc, _)| sc.abs()).fold(0.01_f64, f64::max);
+    let blind_w = rows.first().map_or(0.0, |(_, _, r)| r.comp_weight);
 
-    let lo = list
+    let lo = rows
         .iter()
-        .map(|r| r.tail.min(r.mean))
+        .map(|(_, _, r)| r.tail.min(r.mean))
         .fold(0.0_f64, f64::min)
         .floor()
         .min(-3.0);
-    let hi = ((list
+    let hi = ((rows
         .iter()
-        .map(|r| r.tail.max(r.mean))
+        .map(|(_, _, r)| r.tail.max(r.mean))
         .fold(0.0_f64, f64::max)
         .max(0.5)
         * 2.0)
@@ -898,54 +1464,114 @@ pub fn render_blind_picks(ui: &mut Ui, d: &PicksView, detailed: bool, imgs: &mut
         / 2.0)
         .max(lo + 1.5);
 
+    let note = if detailed {
+        format!(
+            "Enemy laner not picked yet. {} \"If countered\" is the average of the worst 15% of matchups.",
+            formula_note(state, blind_w, true)
+        )
+    } else {
+        formula_note(state, blind_w, false)
+    };
+
     table_with_note(
         ui,
         "blind_tbl",
-        if detailed {
-            "Enemy laner not picked yet. Score = strength + team fit + blind risk. \"If countered\" is the average of the worst matchups that make up 15% of enemy picks."
-        } else {
-            SIMPLE_NOTE
-        },
+        &note,
         |ui| {
             if !detailed {
                 let columns = TableColumns::simple(ui.available_width());
-                simple_header(ui, &columns);
-                for (i, r) in list.iter().enumerate() {
-                    let top = i == 0;
-                    let (row, _) = columns.row(ui, 48.0, Sense::hover());
+                simple_header(ui, &columns, state, blind_w);
+                for (disp_rank, eff_score, r) in &rows {
+                    let top = *disp_rank == 0;
+                    let (row, resp) = columns.row(ui, 48.0, Sense::hover());
                     paint_row(ui, row, top.then_some(ACCENT), false, false);
+                    let has_comp = r.comp_weight > 0.0 || !r.comp_reasons.is_empty();
+                    let stats_tip = format!(
+                        "{} blind stats: {} (strength {} + synergy {} + blind risk {})",
+                        r.champ.name,
+                        fmt_signed(r.stats_score, 2),
+                        fmt_signed(r.strength, 2),
+                        fmt_signed(r.synergy, 2),
+                        fmt_signed(r.value, 2),
+                    );
+                    let comp_tip = comp_score_tip(&r.champ.name, r.comp_score, &r.comp_reasons, state.include_comp);
+                    let reason = if !state.include_stats {
+                        r.comp_reasons
+                            .first()
+                            .map_or_else(|| "Neutral comp fit".to_string(), |cr| cr.label.clone())
+                    } else {
+                        blind_reason(r)
+                    };
                     let row_data = SimpleRow {
-                        rank: r.rank,
+                        rank: *disp_rank,
                         champ: &r.champ,
-                        score: r.score,
+                        score: *eff_score,
+                        stats_score: r.stats_score,
+                        comp_score: has_comp.then_some(r.comp_score),
+                        comp_weight: r.comp_weight,
+                        include_stats: state.include_stats,
+                        include_comp: state.include_comp,
+                        max_stats,
+                        max_comp,
                         top_score,
-                        reason: blind_reason(r),
+                        reason,
+                        stats_tip,
+                        comp_tip,
                         rank_color: if top { ACCENT } else { DIM },
                         pro_answer: None,
                     };
-                    paint_simple_row(ui, imgs, &columns, row, &row_data);
+                    paint_simple_row(ui, imgs, &columns, row, resp.id, &row_data);
                 }
                 return;
             }
             const TRACK: usize = 5;
             let columns = TableColumns::blind(ui.available_width());
-            let (header, _) = columns.row(ui, 38.0, Sense::hover());
+            let (header, header_resp) = columns.row(ui, 38.0, Sense::hover());
             columns.champion_heading(ui, header, "Pick");
-            columns.heading(ui, header, 2, "Score", Align::Max);
-            columns.heading(ui, header, 3, "Strength", Align::Center);
-            columns.heading(ui, header, 4, "Team fit", Align::Center);
+            sortable_heading(
+                ui,
+                columns.cell(header, 2),
+                header_resp.id.with("bsh_score"),
+                "Score",
+                Align::Max,
+                PickSort::Score,
+                &mut state.sort,
+                true,
+                "Active formula score. Click to sort by Score.",
+            );
+            sortable_heading(
+                ui,
+                columns.cell(header, 3),
+                header_resp.id.with("bsh_stats"),
+                if state.include_stats { "Stats" } else { "Stats (off)" },
+                Align::Center,
+                PickSort::Stats,
+                &mut state.sort,
+                state.include_stats,
+                "Empirical blind score (strength + ally synergy + blind risk). Click to sort by Stats.",
+            );
+            sortable_heading(
+                ui,
+                columns.cell(header, 4),
+                header_resp.id.with("bsh_comp"),
+                if state.include_comp { "Comp" } else { "Comp (off)" },
+                Align::Center,
+                PickSort::Comp,
+                &mut state.sort,
+                state.include_comp,
+                "Structural team-comp fit. Click to sort by Comp.",
+            );
             columns.heading(ui, header, 6, "Blind risk", Align::Center);
             columns.heading(ui, header, 7, "Worst counters", Align::Min);
             columns.heading(ui, header, 8, "Matchup data", Align::Max);
             paint_blind_axis(ui, columns.cell(header, TRACK), lo, hi);
             table_divider(ui, header);
 
-            for (i, r) in list.iter().enumerate() {
-                let strength = r.score - r.value - r.synergy;
-                let top = i == 0;
+            for (disp_rank, eff_score, r) in &rows {
+                let top = *disp_rank == 0;
                 let (row, response) = columns.row(ui, 48.0, Sense::hover());
                 paint_row(ui, row, top.then_some(ACCENT), false, false);
-                paint_rank(ui, columns.cell(row, 0), r.rank, if top { ACCENT } else { DIM });
+                paint_rank(ui, columns.cell(row, 0), *disp_rank, if top { ACCENT } else { DIM });
                 paint_table_champion(ui, imgs, columns.cell(row, 1), &r.champ);
                 let name_cell = columns.champion_name(row);
                 if let Some(p) = &r.pro_blind {
@@ -961,16 +1587,53 @@ pub fn render_blind_picks(ui: &mut Ui, d: &PicksView, detailed: bool, imgs: &mut
                 } else {
                     table_text(ui, name_cell, Align::Min, &r.champ.name, strong_font(14.0), TEXT);
                 }
-                let color = if r.score >= 0.0 { POS } else { NEG };
+                let color = if *eff_score >= 0.0 { POS } else { NEG };
                 paint_score(
                     ui,
                     columns.cell(row, 2),
-                    &fmt_signed(r.score, 2),
+                    &fmt_signed(*eff_score, 2),
                     color,
-                    (r.score.abs() / top_score) as f32,
+                    (eff_score.abs() / top_score) as f32,
                 );
-                paint_heat(ui, columns.cell(row, 3), response.id.with(3), Some(strength), max_str, "Overall strength in this role");
-                paint_heat(ui, columns.cell(row, 4), response.id.with(4), Some(r.synergy), max_fit, "Fit with your team's picks");
+                ui.interact(columns.cell(row, 2), response.id.with("bsc"), Sense::hover()).on_hover_text(
+                    formula_score_tip(
+                        &r.champ.name,
+                        *eff_score,
+                        r.stats_score,
+                        r.comp_score,
+                        r.comp_weight,
+                        state.include_stats,
+                        state.include_comp,
+                    ),
+                );
+                let stats_tip = format!(
+                    "{} blind stats: {} (strength {} + synergy {} + blind risk {})",
+                    r.champ.name,
+                    fmt_signed(r.stats_score, 2),
+                    fmt_signed(r.strength, 2),
+                    fmt_signed(r.synergy, 2),
+                    fmt_signed(r.value, 2),
+                );
+                paint_heat_dim(
+                    ui,
+                    columns.cell(row, 3),
+                    response.id.with(3),
+                    Some(r.stats_score),
+                    max_stats,
+                    !state.include_stats,
+                    &stats_tip,
+                );
+                let has_comp = r.comp_weight > 0.0 || !r.comp_reasons.is_empty();
+                let comp_tip = comp_score_tip(&r.champ.name, r.comp_score, &r.comp_reasons, state.include_comp);
+                paint_heat_dim(
+                    ui,
+                    columns.cell(row, 4),
+                    response.id.with(4),
+                    has_comp.then_some(r.comp_score),
+                    max_comp,
+                    !state.include_comp,
+                    &comp_tip,
+                );
                 let track = columns.cell(row, TRACK);
                 paint_blind_track(ui, track, lo, hi, r);
                 ui.interact(track, response.id.with(TRACK), Sense::hover()).on_hover_text(format!(
@@ -1087,7 +1750,19 @@ mod tests {
     }
 
     fn rec(contributions: Vec<ContribView>) -> RecView {
-        RecView { rank: 0, champ: champ("Pick"), score: 0.0, base: 0.0, contributions, pro_answer: None }
+        RecView {
+            rank: 0,
+            champ: champ("Pick"),
+            score: 0.0,
+            stats_score: 0.0,
+            comp_score: 0.0,
+            comp_weight: 0.0,
+            comp_reasons: Vec::new(),
+            comp_after: None,
+            base: 0.0,
+            contributions,
+            pro_answer: None,
+        }
     }
 
     fn blind(value: f64, counters: &[&str]) -> BlindView {
@@ -1095,10 +1770,15 @@ mod tests {
             rank: 0,
             champ: champ("Pick"),
             score: 0.0,
+            stats_score: 0.0,
+            strength: 0.0,
             value,
             mean: 0.0,
             tail: 0.0,
             synergy: 0.0,
+            comp_score: 0.0,
+            comp_weight: 0.0,
+            comp_reasons: Vec::new(),
             coverage: 0,
             pro_blind: None,
             counters: counters
@@ -1106,6 +1786,27 @@ mod tests {
                 .map(|n| crate::engine::views::CounterView { champ: champ(n), delta: -2.0, games: 10 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn formula_toggles_keep_at_least_one_factor_active_and_recompute_score() {
+        let mut st = PicksUiState::default();
+        assert!(st.include_stats && st.include_comp);
+        assert!((st.effective_score(4.0, 2.0, 0.65) - 5.3).abs() < 1e-9);
+
+        // Remove Comp -> pure Stats
+        st.toggle_comp();
+        assert!(st.include_stats && !st.include_comp);
+        assert!((st.effective_score(4.0, 2.0, 0.65) - 4.0).abs() < 1e-9);
+
+        // Removing Stats while Comp is off swaps cleanly to Comp-only
+        st.toggle_stats();
+        assert!(!st.include_stats && st.include_comp);
+        assert!((st.effective_score(4.0, 2.0, 0.65) - 2.0).abs() < 1e-9);
+
+        // Re-adding Stats restores both
+        st.toggle_stats();
+        assert!(st.include_stats && st.include_comp);
     }
 
     #[test]

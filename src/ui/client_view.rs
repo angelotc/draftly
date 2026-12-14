@@ -13,7 +13,7 @@ use crate::ui::build_view::{BuildUiState, render_build};
 use crate::ui::explore_view::{ExploreUiState, render_explore};
 use crate::ui::pro_tab::{ProTabState, render_pro_tab};
 use crate::ui::probuilds_view::{pro_switch, render_probuilds};
-use crate::ui::picks_view::{PicksUiState, render_best_picks, render_blind_picks};
+use crate::ui::picks_view::{PicksUiState, render_best_picks, render_blind_picks, render_comp_chips};
 use crate::ui::review_view::{IdleView, ReviewUiState, idle_toggle, render_review};
 use crate::ui::theme::{ACCENT, AD, ALLY, ALLY_TEXT, AP, BG, BG2, CORAL, DIM, ENEMY, ENEMY_TEXT, LINE2, MUTED, NEG, PANEL, POS, RAISED, TEXT, fmt_signed, short_lane, strong};
 
@@ -61,7 +61,10 @@ impl Default for ClientUiState {
             lane_picker_enemy: None,
             copied_until: None,
             last_auto_copied_url: None,
-            picks: PicksUiState::new(load_ui_settings().detailed_rows),
+            picks: {
+                let ui_cfg = load_ui_settings();
+                PicksUiState::new(ui_cfg.detailed_rows, ui_cfg.include_stats, ui_cfg.include_comp)
+            },
             build: BuildUiState::default(),
             build_pro: false,
             explore: ExploreUiState::default(),
@@ -394,7 +397,7 @@ pub fn render_client(
                                 render_picks_controls(ui, has_blind, pick_mode, st);
                                 ui.add_space(4.0);
                                 match pick_mode {
-                                    PickMode::Blind => render_blind_picks(ui, p, st.picks.detailed_rows, imgs),
+                                    PickMode::Blind => render_blind_picks(ui, p, &mut st.picks, imgs),
                                     PickMode::Best => render_best_picks(ui, p, &mut st.picks, imgs),
                                 }
                             }
@@ -466,6 +469,7 @@ fn render_picks_controls(ui: &mut Ui, has_blind: bool, mode: PickMode, st: &mut 
         }
     }
     let mut right = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)));
+    right.spacing_mut().item_spacing.x = 4.0;
     let on = st.picks.detailed_rows;
     if right
         .selectable_label(on, "Details")
@@ -477,6 +481,46 @@ fn render_picks_controls(ui: &mut Ui, has_blind: bool, mode: PickMode, st: &mut 
         let v = st.picks.detailed_rows;
         save_ui_settings(|s| s.detailed_rows = v);
     }
+    right.label(RichText::new("·").size(12.0).color(LINE2));
+    let comp_on = st.picks.include_comp;
+    let comp_tip = if comp_on {
+        "Team comp traits are included in Score. Click to remove Comp from the formula."
+    } else {
+        "Comp is removed from Score. Click to add Comp back to the formula."
+    };
+    if right
+        .selectable_label(comp_on, "Comp")
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(comp_tip)
+        .clicked()
+    {
+        st.picks.toggle_comp();
+        let (is, ic) = (st.picks.include_stats, st.picks.include_comp);
+        save_ui_settings(|s| {
+            s.include_stats = is;
+            s.include_comp = ic;
+        });
+    }
+    let stats_on = st.picks.include_stats;
+    let stats_tip = if stats_on {
+        "Empirical Stats (Base + Vs + With + Comfort) are included in Score. Click to remove Stats from the formula."
+    } else {
+        "Stats are removed from Score. Click to add Stats back to the formula."
+    };
+    if right
+        .selectable_label(stats_on, "Stats")
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(stats_tip)
+        .clicked()
+    {
+        st.picks.toggle_stats();
+        let (is, ic) = (st.picks.include_stats, st.picks.include_comp);
+        save_ui_settings(|s| {
+            s.include_stats = is;
+            s.include_comp = ic;
+        });
+    }
+    right.label(RichText::new("Formula:").size(11.0).color(MUTED));
 }
 
 fn place_five<T: Clone>(items: &[T], lane_fn: impl Fn(&T) -> &str) -> [Option<T>; 5] {
@@ -567,6 +611,33 @@ fn render_draft_bar(
                     }
                 }
             });
+
+            // Team composition identities and characteristic chips for both sides
+            let has_ally_comp = !p.ally_comp.identities.is_empty() || !p.ally_comp.tags.is_empty();
+            let has_enemy_comp = !p.enemy_comp.identities.is_empty() || !p.enemy_comp.tags.is_empty();
+            if has_ally_comp || has_enemy_comp {
+                ui.add_space(4.0);
+                ui.columns(2, |cols| {
+                    cols[0].horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 3.0);
+                        ui.label(strong("Your comp").size(10.0).color(ALLY_TEXT));
+                        if has_ally_comp {
+                            render_comp_chips(ui, &p.ally_comp, 5);
+                        } else {
+                            ui.label(RichText::new("Waiting for picks…").size(10.0).color(DIM));
+                        }
+                    });
+                    cols[1].horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 3.0);
+                        ui.label(strong("Their comp").size(10.0).color(ENEMY_TEXT));
+                        if has_enemy_comp {
+                            render_comp_chips(ui, &p.enemy_comp, 5);
+                        } else {
+                            ui.label(RichText::new("Waiting for picks…").size(10.0).color(DIM));
+                        }
+                    });
+                });
+            }
 
             // Enemy lane picker inline drawer when an enemy is selected
             if let Some(eid) = st.lane_picker_enemy

@@ -50,6 +50,15 @@ lockfile = 'C:\Riot Games\League of Legends\lockfile'
 # half_life = 90    # days; a game this old counts half (0 = no decay)
 # comfort_only = false   (top-level key: only recommend champions you've played or have mastery on)
 
+# Team composition fit: added onto empirical Stats (Base + Vs + With + Comfort) as:
+#   score = stats_score + effective_weight * comp_score
+# where comp_score is structural comp fit (frontline, engage, peel, CC, waveclear, depush,
+# AD/AP balance, range/melee, siege, splitpush) and effective_weight ramps by draft stage
+# and role. weight = 0 turns it off; you can also toggle Stats or Comp live in the Picks bar.
+[comp]
+weight = 0.65
+cap = 2.0
+
 # Blind picks: while your lane opponent isn't picked yet, the panel can rank picks by how they
 # hold up if the enemy laner counters them. Fit with your team is shown beside it, separately.
 # [blind]

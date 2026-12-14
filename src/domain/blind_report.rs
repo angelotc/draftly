@@ -76,7 +76,7 @@ pub fn role_report(
     blind_cfg: &BlindConfig,
 ) -> Vec<BlindReportEntry> {
     let vals: Vec<&ChampStats> = pool.values().collect();
-    let base: HashMap<i32, f64> = recommend(&vals, &HashMap::new(), &HashMap::new(), weights, k, 50.0, 0.5, None)
+    let base: HashMap<i32, f64> = recommend(&vals, &HashMap::new(), &HashMap::new(), weights, k, 50.0, 0.5, None, None)
         .into_iter()
         .map(|r| (r.champion_id, r.base))
         .collect();

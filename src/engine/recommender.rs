@@ -10,8 +10,8 @@ use crate::domain::ddragon::Assets;
 use crate::domain::lcu::DraftState;
 use crate::domain::pro::{ProData, blend, blend_rows};
 use crate::domain::scoring::{
-    Blind, ChampStats, Comfort, LANES, ProBlindSignal, Recommendation, TIER_BLENDED, TIER_MASTER, Threat,
-    TierRow,
+    Blind, ChampStats, Comfort, CompInput, LANES, ProBlindSignal, Recommendation, TIER_BLENDED, TIER_MASTER,
+    Threat, TierRow,
     assign_enemy_lanes, ban_threats, infer_enemy_lanes, rank_blind, recommend,
 };
 use crate::data::ddragon_client::{load_assets, load_champions};
@@ -419,6 +419,11 @@ impl Recommender {
             50.0,
             cfg.tentative_factor,
             Some(comfort),
+            Some(CompInput {
+                role: &role,
+                champs: &self.champs,
+                cfg: &cfg.comp,
+            }),
         );
 
         let mut lanes: HashMap<i32, String> = allies
@@ -490,10 +495,15 @@ impl Recommender {
                         .map(|c| c.weighted)
                         .sum()
                 };
-                b.synergy = sum_of(&["with"]);
                 // Same personal bonus (record + mastery, already capped) the best-matchup ranking uses.
+                b.synergy = sum_of(&["with"]);
                 b.comfort = sum_of(&["you", "mastery"]);
-                b.score += b.synergy + b.comfort;
+                b.strength = r.base + b.comfort;
+                b.stats_score = b.score + b.synergy + b.comfort; // base + blind_risk + with + comfort
+                b.comp_score = r.comp_score;
+                b.comp_weight = r.comp_weight;
+                b.comp_reasons = r.comp_reasons.clone();
+                b.score = b.stats_score + b.comp_weight * b.comp_score;
             }
         }
         out.sort_by(|a, b| b.score.total_cmp(&a.score));

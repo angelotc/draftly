@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use crate::domain::blind_report::BlindReportEntry;
 use crate::domain::builds::{self, BuildOption, RunePage};
 use crate::domain::champions::Champions;
+use crate::domain::comp::{CompSummary, TagTone, analyze_comp};
 use crate::domain::ddragon::{Assets, SHARD_ROWS};
 use crate::domain::live::LiveGame;
 use crate::domain::pro::{ProAnswer, ProData, TENTATIVE_N};
@@ -93,11 +94,67 @@ pub struct ContribView {
     pub tentative: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompIdentityView {
+    pub label: &'static str,
+    pub detail: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompTagView {
+    pub id: &'static str,
+    pub label: String,
+    pub detail: String,
+    pub tone: TagTone,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CompSummaryView {
+    pub count: usize,
+    pub identities: Vec<CompIdentityView>,
+    pub tags: Vec<CompTagView>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompReasonView {
+    pub label: String,
+    pub delta: f64,
+}
+
+fn comp_summary_view(s: &CompSummary) -> CompSummaryView {
+    CompSummaryView {
+        count: s.count,
+        identities: s
+            .identities
+            .iter()
+            .map(|id| CompIdentityView {
+                label: id.label(),
+                detail: id.detail(),
+            })
+            .collect(),
+        tags: s
+            .tags
+            .iter()
+            .map(|t| CompTagView {
+                id: t.id,
+                label: t.label.clone(),
+                detail: t.detail.clone(),
+                tone: t.tone,
+            })
+            .collect(),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RecView {
     pub rank: usize,
     pub champ: ChampRef,
     pub score: f64,
+    pub stats_score: f64,
+    pub comp_score: f64,
+    pub comp_weight: f64,
+    pub comp_reasons: Vec<CompReasonView>,
+    pub comp_after: Option<CompSummaryView>,
     pub base: f64,
     pub contributions: Vec<ContribView>,
     /// The pros often answered the enemy laner with this champion.
@@ -133,10 +190,15 @@ pub struct BlindView {
     pub rank: usize,
     pub champ: ChampRef,
     pub score: f64,
+    pub stats_score: f64,
+    pub strength: f64,
     pub value: f64,
     pub mean: f64,
     pub tail: f64,
     pub synergy: f64,
+    pub comp_score: f64,
+    pub comp_weight: f64,
+    pub comp_reasons: Vec<CompReasonView>,
     pub coverage: i32,
     pub counters: Vec<CounterView>,
     /// The pros' blind-pick record, already included in `score` and `value`.
@@ -202,9 +264,15 @@ pub struct PicksView {
     pub locked: Option<ChampRef>,
     pub allies: Vec<AllySlotView>,
     pub enemies: Vec<EnemySlotView>,
+    pub ally_comp: CompSummaryView,
+    pub enemy_comp: CompSummaryView,
+    pub comp_weight: f64,
+    pub picks_shown: usize,
     pub bans: Vec<ChampRef>,
     pub blind: Vec<BlindView>,
+    pub all_blind: Vec<BlindView>,
     pub recs: Vec<RecView>,
+    pub all_recs: Vec<RecView>,
     pub odds: Option<OddsView>,
     /// What the pros answered your lane opponent with; `None` without that data or a pick to answer.
     pub answers: Option<AnswersView>,
@@ -402,6 +470,7 @@ pub struct TeamView {
     pub side: String,
     pub label: String,
     pub players: Vec<PlayerView>,
+    pub comp: CompSummaryView,
 }
 
 #[derive(Debug, Clone)]
@@ -542,7 +611,7 @@ pub fn picks_view(
         String::new()
     };
 
-    let enemies = ev
+    let enemies: Vec<EnemySlotView> = ev
         .draft
         .enemies
         .iter()
@@ -565,7 +634,7 @@ pub fn picks_view(
         })
         .collect();
 
-    let allies = ev
+    let allies: Vec<AllySlotView> = ev
         .draft
         .allies
         .iter()
@@ -589,19 +658,30 @@ pub fn picks_view(
         .map(|c| ChampRef::from_id(c, champs))
         .collect();
 
-    let blind = ev
+    let all_blind: Vec<BlindView> = ev
         .blind
         .iter()
         .enumerate()
-        .filter(|(i, b)| keep_row(*i, b.champion_id, picks_shown, ev.draft.my_locked))
         .map(|(rank, b)| BlindView {
             rank,
             champ: ChampRef::from_id(b.champion_id, champs),
             score: r2(b.score),
+            stats_score: r2(b.stats_score),
+            strength: r2(b.strength),
             value: r2(b.value),
             mean: r2(b.mean),
             tail: r2(b.tail),
             synergy: r2(b.synergy),
+            comp_score: r2(b.comp_score),
+            comp_weight: b.comp_weight,
+            comp_reasons: b
+                .comp_reasons
+                .iter()
+                .map(|cr| CompReasonView {
+                    label: cr.label.clone(),
+                    delta: r2(cr.delta),
+                })
+                .collect(),
             coverage: (b.coverage * 100.0).round() as i32,
             counters: b
                 .counters
@@ -620,12 +700,17 @@ pub fn picks_view(
             }),
         })
         .collect();
+    let blind: Vec<BlindView> = all_blind
+        .iter()
+        .enumerate()
+        .filter(|(i, b)| keep_row(*i, b.champ.id, picks_shown, ev.draft.my_locked))
+        .map(|(_, b)| b.clone())
+        .collect();
 
-    let recs = ev
+    let all_recs: Vec<RecView> = ev
         .recs
         .iter()
         .enumerate()
-        .filter(|(i, r)| keep_row(*i, r.champion_id, picks_shown, ev.draft.my_locked))
         .map(|(rank, r)| {
             let mut cs = r.contributions.clone();
             cs.sort_by(|a, b| b.weighted.abs().total_cmp(&a.weighted.abs()));
@@ -633,6 +718,18 @@ pub fn picks_view(
                 rank,
                 champ: ChampRef::from_id(r.champion_id, champs),
                 score: r2(r.score),
+                stats_score: r2(r.stats_score),
+                comp_score: r2(r.comp_score),
+                comp_weight: r.comp_weight,
+                comp_reasons: r
+                    .comp_reasons
+                    .iter()
+                    .map(|cr| CompReasonView {
+                        label: cr.label.clone(),
+                        delta: r2(cr.delta),
+                    })
+                    .collect(),
+                comp_after: r.comp_after.as_ref().map(comp_summary_view),
                 base: r2(r.base),
                 pro_answer: answered
                     .iter()
@@ -664,10 +761,30 @@ pub fn picks_view(
             }
         })
         .collect();
+    let recs: Vec<RecView> = all_recs
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| keep_row(*i, r.champ.id, picks_shown, ev.draft.my_locked))
+        .map(|(_, r)| r.clone())
+        .collect();
 
     let enemy_ad_pct = champs
         .team_damage(&ev.draft.enemies)
         .map(|(ad, _)| (ad * 100.0).round() as i32);
+
+    let ally_slots: Vec<(i32, &str)> = allies
+        .iter()
+        .filter(|a| a.champ.id != 0)
+        .map(|a| (a.champ.id, a.lane.as_str()))
+        .collect();
+    let enemy_slots: Vec<(i32, &str)> = enemies
+        .iter()
+        .filter(|e| e.champ.id != 0)
+        .map(|e| (e.champ.id, e.lane.as_str()))
+        .collect();
+    let ally_comp = comp_summary_view(&analyze_comp(&ally_slots, &enemy_slots, champs));
+    let enemy_comp = comp_summary_view(&analyze_comp(&enemy_slots, &ally_slots, champs));
+    let comp_weight = recs.first().map_or(0.0, |r| r.comp_weight);
 
     PicksView {
         enemy_ad_pct,
@@ -679,9 +796,15 @@ pub fn picks_view(
         },
         allies,
         enemies,
+        ally_comp,
+        enemy_comp,
+        comp_weight,
+        picks_shown,
         bans,
         blind,
+        all_blind,
         recs,
+        all_recs,
         odds: odds.map(|o| odds_view(o, champs, 4)),
         answers,
     }
@@ -1558,7 +1681,22 @@ pub fn players_view(stats: &[PlayerStats], champs: &Champions) -> Vec<TeamView> 
             side: side.to_string(),
             label: label.to_string(),
             players,
+            comp: CompSummaryView::default(),
         });
+    }
+    if teams.len() == 2 {
+        fn slots(t: &TeamView) -> Vec<(i32, &str)> {
+            t.players
+                .iter()
+                .filter_map(|p| p.champ.as_ref().map(|c| (c.id, p.lane.as_str())))
+                .collect()
+        }
+        let a_slots = slots(&teams[0]);
+        let e_slots = slots(&teams[1]);
+        let a_comp = comp_summary_view(&analyze_comp(&a_slots, &e_slots, champs));
+        let e_comp = comp_summary_view(&analyze_comp(&e_slots, &a_slots, champs));
+        teams[0].comp = a_comp;
+        teams[1].comp = e_comp;
     }
     teams
 }
@@ -1895,7 +2033,17 @@ mod tests {
 
     fn eval(n: i32, locked: i32) -> Evaluation {
         let recs = (1..=n)
-            .map(|id| Recommendation { champion_id: id, score: (n - id) as f64, base: 0.0, contributions: vec![] })
+            .map(|id| Recommendation {
+                champion_id: id,
+                score: (n - id) as f64,
+                stats_score: (n - id) as f64,
+                comp_score: 0.0,
+                comp_weight: 0.0,
+                comp_reasons: vec![],
+                comp_after: None,
+                base: 0.0,
+                contributions: vec![],
+            })
             .collect();
         Evaluation {
             draft: DraftState { my_locked: locked, ..Default::default() },
